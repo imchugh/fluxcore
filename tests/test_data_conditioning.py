@@ -12,7 +12,7 @@ from fluxcore.infrastructure.data_conditioning import (
 
 
 def _frame(times):
-    idx = pd.DatetimeIndex(pd.to_datetime(times), name="time")
+    idx = pd.DatetimeIndex(pd.to_datetime(times, format="ISO8601"), name="time")
     return pd.DataFrame({"x": np.arange(len(idx), dtype=float)}, index=idx)
 
 
@@ -47,6 +47,40 @@ class ConditionDataframeTestCase(unittest.TestCase):
 
         self.assertEqual(out.index.freq, pd.Timedelta(minutes=10))
         self.assertEqual(len(out), 6)
+
+    def test_off_grid_records_do_not_set_the_time_axis(self):
+        # A corrupt line far off the grid (as loggers write when their clock
+        # or memory fails) must not stretch the axis back to its date; its
+        # values were never kept anyway.
+        out = condition_dataframe(
+            _frame(
+                [
+                    "1966-10-20 01:13:39.010828448",
+                    "2026-10-14 00:00",
+                    "2026-10-14 00:30",
+                ]
+            ),
+            interval_out=30,
+        )
+
+        self.assertEqual(
+            out.index.tolist(),
+            _frame(["2026-10-14 00:00", "2026-10-14 00:30"]).index.tolist(),
+        )
+        self.assertEqual(out["x"].tolist(), [1.0, 2.0])
+
+    def test_off_grid_edge_record_drops_and_values_are_unchanged(self):
+        # After a program restart the first record can be off the half-hour;
+        # it used to give an empty leading row, never a value.
+        times = ["2026-10-14 12:17:03", "2026-10-14 12:30", "2026-10-14 13:00"]
+        with self.assertLogs(
+            "fluxcore.infrastructure.data_conditioning", level="INFO"
+        ) as logs:
+            out = condition_dataframe(_frame(times), interval_out=30)
+
+        self.assertEqual(out.index[0], pd.Timestamp("2026-10-14 12:30"))
+        self.assertEqual(out["x"].tolist(), [1.0, 2.0])
+        self.assertIn("1 off-grid", logs.output[0])
 
     def test_single_record_without_any_interval_raises_clearly(self):
         with self.assertRaisesRegex(ValueError, "fewer than two"):

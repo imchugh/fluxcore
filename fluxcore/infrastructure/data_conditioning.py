@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Dataframe conditioning utilities: index validation and gap-filling."""
 
+import logging
+
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 
 def check_datetime_index(df: pd.DataFrame) -> None:
@@ -52,6 +56,10 @@ def condition_dataframe(
 
     Handles:
     - duplicate timestamps
+    - off-grid timestamps: records not on the interval grid are dropped
+      before the axis is built. Their values were never kept (only grid
+      points are), but they used to set the axis's start and end, so a
+      corrupt record dated decades away stretched it by years.
     - padded time index (NaN rows inserted for any missing steps)
     - optional resampling to a different output interval
 
@@ -81,4 +89,15 @@ def condition_dataframe(
     # new 30-min row since the checkpoint), which would otherwise raise and
     # push the caller into a full rebuild.
     interval = interval_out or interval_in or infer_interval(df)
-    return df.resample(f"{interval}min").asfreq()
+    freq = f"{interval}min"
+    on_grid = df.index == df.index.floor(freq)
+    if not on_grid.all():
+        logger.info(
+            "Dropped %d off-grid record(s) (not on the %s grid): %s .. %s",
+            int((~on_grid).sum()),
+            freq,
+            df.index[~on_grid].min(),
+            df.index[~on_grid].max(),
+        )
+        df = df[on_grid]
+    return df.resample(freq).asfreq()
