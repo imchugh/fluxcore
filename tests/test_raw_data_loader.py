@@ -140,6 +140,58 @@ class TestTOA5MissingValueStrings(unittest.TestCase):
         self._assert_missing(df)
 
 
+class TestTOA5FractionalSeconds(unittest.TestCase):
+    """Sub-second TOA5 timestamps parse; TOA5 omits a zero fraction, so the
+    two forms mix within one file. Malformed timestamps still read as NaT."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.path = Path(cls._tmp.name) / "fast.dat"
+        start = pd.Timestamp("2024-01-01 00:00:00.1")
+        cls.times = [start + pd.Timedelta(milliseconds=100 * i) for i in range(40)]
+        rows = []
+        for i, t in enumerate(cls.times):
+            stamp = t.strftime("%Y-%m-%d %H:%M:%S.%f").rstrip("0").rstrip(".")
+            rows.append(f'"{stamp}",{i},{float(i)},{i * 0.5}')
+        rows.append('"2024-01-01 11:07:23.962",40,40.0,20.0')  # irregular, as logged
+        rows.append('"2024-01-01 xx:07:23.962",41,41.0,20.5')  # malformed
+        with open(cls.path, "w", newline="\n") as f:
+            csv.writer(f, quoting=csv.QUOTE_ALL).writerows(TOA5_HEADERS)
+            f.write("\n".join(rows) + "\n")
+        cls.expected = cls.times + [pd.Timestamp("2024-01-01 11:07:23.962"), pd.NaT]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def test_full_read(self):
+        df = rdl.load_raw_data(file_path=self.path, file_format="TOA5")
+        self.assertEqual(df.index.tolist()[:-1], self.expected[:-1])
+        self.assertTrue(pd.isna(df.index[-1]))
+        self.assertIn("2024-01-01 00:00:01", self.path.read_text())  # whole second
+
+    def test_tail_read_and_search(self):
+        start = pd.Timestamp("2024-01-01 00:00:02.05")
+        df = rdl._load_raw_data_since_fast(
+            file_path=self.path, file_format=rdl.FileFormat.TOA5, start_date=start
+        )
+        full = rdl.load_raw_data(file_path=self.path, file_format="TOA5")
+        pd.testing.assert_frame_equal(df, full[full.index >= start])
+        self.assertEqual(df.index[0], pd.Timestamp("2024-01-01 00:00:02.1"))
+
+    def test_line_timestamp(self):
+        line = '"2024-01-01 11:07:23.962",40,40.0,20.0'
+        self.assertEqual(
+            rdl._toa5_line_timestamp(line), pd.Timestamp("2024-01-01 11:07:23.962")
+        )
+        self.assertEqual(
+            rdl.peek_last_timestamp(self.path, "TOA5"),
+            pd.Timestamp("2024-01-01 11:07:23.962"),
+        )
+        self.assertIsNone(rdl._toa5_line_timestamp('"2024-01-01 xx:07:23",1'))
+
+
 class TestLoadRawDataSinceTOA5(unittest.TestCase):
     """Golden-equivalence matrix: load_raw_data_since vs. full read + trim."""
 

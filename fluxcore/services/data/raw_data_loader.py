@@ -62,9 +62,27 @@ def load_raw_data(
     return DATE_FORMATTERS[file_format](df)
 
 
+# TOA5 timestamps carry fractional seconds when the logger's interval or
+# scan does (e.g. "2024-01-01 11:07:23.962"); TOA5 drops a zero fraction, so
+# one file can mix both forms. Only these two exact forms are accepted, so
+# malformed lines still read as NaT.
+_TOA5_FRACTIONAL_FORMAT = DATA_TIME_FORMAT + ".%f"
+
+
+def _parse_toa5_timestamps(raw: pd.Series) -> pd.Series:
+    """Parse TOA5 TIMESTAMP strings, with or without fractional seconds."""
+    dttm = pd.to_datetime(raw, format=DATA_TIME_FORMAT, errors="coerce")
+    retry = dttm.isna() & raw.notna()
+    if retry.any():
+        dttm[retry] = pd.to_datetime(
+            raw[retry], format=_TOA5_FRACTIONAL_FORMAT, errors="coerce"
+        )
+    return dttm
+
+
 def _TOA5_date_formatter(df):
 
-    dttm = pd.to_datetime(df["TIMESTAMP"], format=DATA_TIME_FORMAT, errors="coerce")
+    dttm = _parse_toa5_timestamps(df["TIMESTAMP"])
     return df.drop(columns=["TIMESTAMP"]).set_index(
         pd.Index(data=dttm, name=TIME_INDEX_NAME)
     )
@@ -92,9 +110,10 @@ def _toa5_line_timestamp(line: str) -> pd.Timestamp | None:
     """
     try:
         raw = next(csv.reader([line], delimiter=","))[0]
-        return pd.to_datetime(raw, format=DATA_TIME_FORMAT)
+        ts = _parse_toa5_timestamps(pd.Series([raw]))[0]
     except (StopIteration, IndexError, ValueError):
         return None
+    return None if pd.isna(ts) else ts
 
 
 def _eddypro_line_timestamp(line: str) -> pd.Timestamp | None:
