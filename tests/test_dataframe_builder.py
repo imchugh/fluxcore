@@ -7,12 +7,24 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 
+from fluxcore.domain.enums import StatisticType, VariableType
 from fluxcore.orchestration import dataframe_builder
 
 
-def _registry(*raw_names, group="g"):
+def _registry(
+    *raw_names,
+    group="g",
+    statistic=StatisticType.AVG,
+    variable_type=VariableType.CONTINUOUS,
+):
     return {
-        f"{raw}#0": SimpleNamespace(raw_name=raw, alias=f"{raw}#0", file_group=group)
+        f"{raw}#0": SimpleNamespace(
+            raw_name=raw,
+            alias=f"{raw}#0",
+            file_group=group,
+            raw_statistic_type=statistic,
+            variable_type=variable_type,
+        )
         for raw in raw_names
     }
 
@@ -40,11 +52,11 @@ class BuildFileGroupDataframeTestCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def _build(self, frames_by_file, expected, start_date=None):
+    def _build(self, frames_by_file, expected, start_date=None, specs=None):
         return dataframe_builder._build_file_group_dataframe(
             file_group=_file_group(frames_by_file, expected),
             loader=lambda f: frames_by_file[f],
-            specs_by_alias=_registry(*expected),
+            specs_by_alias=specs or _registry(*expected),
             start_date=start_date,
             time_step=30,
         )
@@ -116,6 +128,57 @@ class BuildFileGroupDataframeTestCase(unittest.TestCase):
 
         self.assertEqual(list(out.columns), ["Ta#0"])
         self.assertEqual(len(out), 0)
+
+
+class FasterTableAggregationTestCase(BuildFileGroupDataframeTestCase):
+    def _ten_minute(self, start, n, value=1.0):
+        idx = pd.date_range(start, periods=n, freq="10min", name="time")
+        return pd.DataFrame({"P": np.full(n, value)}, index=idx)
+
+    def test_sum_table_is_summed_onto_the_time_step(self):
+        frames = {"master.dat": self._ten_minute("2026-10-14 10:10", 6)}
+        specs = _registry("P", statistic=StatisticType.SUM)
+        out = self._build(frames, ["P"], specs=specs)
+
+        self.assertEqual(out["P#0"].tolist(), [3.0, 3.0])
+        self.assertEqual(out.index[0], pd.Timestamp("2026-10-14 10:30"))
+
+    def test_incremental_tail_keeps_the_first_period_whole(self):
+        # The loader starts a period early (start_date - time_step), so the
+        # 11:00 period has its 10:40 and 10:50 records; it's trimmed after.
+        frames = {"master.dat": self._ten_minute("2026-10-14 10:30", 4)}
+        specs = _registry("P", statistic=StatisticType.SUM)
+        out = self._build(
+            frames, ["P"], start_date=pd.Timestamp("2026-10-14 11:00"), specs=specs
+        )
+
+        self.assertEqual(list(out.index), [pd.Timestamp("2026-10-14 11:00")])
+        self.assertEqual(out["P#0"].tolist(), [3.0])
+
+    def test_incomplete_period_falls_to_the_next_file(self):
+        # master starts mid-period; the backup's complete period fills it.
+        frames = {
+            "master.dat": self._ten_minute("2026-10-14 10:20", 5, value=1.0),
+            "f.dat.backup": self._ten_minute("2026-10-14 10:10", 3, value=2.0),
+        }
+        specs = _registry("P", statistic=StatisticType.SUM)
+        out = self._build(frames, ["P"], specs=specs)
+
+        self.assertEqual(out["P#0"].tolist(), [6.0, 3.0])
+
+    def test_quality_flag_takes_its_worst_record(self):
+        frame = self._ten_minute("2026-10-14 10:10", 6, value=0.0)
+        frame.iloc[1, 0] = -1.0
+        specs = _registry("P", statistic=None, variable_type=VariableType.QUALITY_FLAG)
+        out = self._build({"master.dat": frame}, ["P"], specs=specs)
+
+        self.assertEqual(out["P#0"].tolist(), [-1.0, 0.0])
+
+    def test_unaggregatable_statistic_raises(self):
+        frames = {"master.dat": self._ten_minute("2026-10-14 10:10", 3)}
+        specs = _registry("P", statistic=StatisticType.STDEV)
+        with self.assertRaisesRegex(ValueError, "can't be combined"):
+            self._build(frames, ["P"], specs=specs)
 
 
 class FluxExtentTruncationTestCase(unittest.TestCase):

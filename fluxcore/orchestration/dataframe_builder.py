@@ -11,12 +11,17 @@ build_dataframe(file_groups, specs_by_alias, n_samples, start_date,
     -> pd.DataFrame
 """
 
+import logging
 from collections.abc import Callable
 
 import pandas as pd
 
 from fluxcore.domain.enums import DiagnosticType, StatisticType, VariableType
-from fluxcore.infrastructure.data_conditioning import condition_dataframe
+from fluxcore.infrastructure.data_conditioning import (
+    aggregate_to_interval,
+    condition_dataframe,
+    infer_interval,
+)
 from fluxcore.services.data import raw_data_loader, unit_conversions
 from fluxcore.services.data.calculations import get_calculation
 from fluxcore.services.metadata.canonical_quantity_registry import (
@@ -33,6 +38,8 @@ from fluxcore.services.metadata.variable_registry import (
     canonical_output_name,
     group_by_canonical_name,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def build_dataframe_from_context(
@@ -163,8 +170,14 @@ def build_dataframe(
     flux_index = None
     extent_indexes = []
     for group_name, file_group in file_groups.items():
+        # A table recorded faster than time_step is aggregated, and the first
+        # period after start_date holds records from before it: load from the
+        # period's start (the extra record of a time_step table is trimmed).
+        load_from = start_date
+        if start_date is not None and time_step is not None:
+            load_from = start_date - pd.Timedelta(minutes=time_step)
         loader = raw_data_loader.get_data_loader(
-            file_group.file_format, start_date=start_date
+            file_group.file_format, start_date=load_from
         )
         group_df = _build_file_group_dataframe(
             file_group=file_group,
@@ -280,6 +293,16 @@ def _build_file_group_dataframe(
     vertically across the group's files and condition the time index.
     Files whose latest record predates start_date are skipped entirely.
 
+    A file recorded faster than ``time_step`` (e.g. a 10- or 15-minute soil
+    or met table) is aggregated onto it before conversion, each column by its
+    statistic (mean, sum, min, max; an instantaneous value takes the record
+    at the period's end; a quality flag its record furthest from 0, so a
+    period is flagged if any of its records was), keeping complete periods
+    only; see
+    ``aggregate_to_interval``. A standard deviation, variance or covariance
+    can't be combined from shorter periods, so such a variable in a faster
+    table raises.
+
     Overlapping timestamps cascade in `FileGroup.all_files` order: master,
     then backups newest to oldest, then patches. Each file only contributes
     the timestamps no higher-precedence file has; the whole record is taken
@@ -298,10 +321,8 @@ def _build_file_group_dataframe(
     for file in file_group.variables_by_file:
         df = loader(file)
 
-        if start_date is not None:
-            if df.empty or df.index.max() < start_date:
-                continue
-            df = df[df.index >= start_date]
+        if start_date is not None and (df.empty or df.index.max() < start_date):
+            continue
 
         df = _filter_variables(df=df, variables=file_group.expected_variables)
 
@@ -313,6 +334,27 @@ def _build_file_group_dataframe(
             },
             index=df.index,
         )
+
+        native_interval = _native_interval(df)
+        if time_step is not None and native_interval is not None:
+            if 0 < native_interval < time_step:
+                df = aggregate_to_interval(
+                    df,
+                    interval=time_step,
+                    methods=_aggregation_methods(df.columns, specs_by_alias, file),
+                    native_interval=native_interval,
+                )
+                logger.info(
+                    "Aggregated %s from %d- to %d-minute periods",
+                    file,
+                    native_interval,
+                    time_step,
+                )
+
+        if start_date is not None:
+            df = df[df.index >= start_date]
+            if df.empty:
+                continue
 
         df = _apply_conversions(
             df=df, specs_by_alias=specs_by_alias, n_samples=n_samples
@@ -355,6 +397,47 @@ def _build_file_group_dataframe(
         df = df.reindex(columns=[*df.columns, *missing])
 
     return condition_dataframe(df, interval_out=time_step)
+
+
+def _native_interval(df: pd.DataFrame) -> int | None:
+    """A file's recording interval in minutes, or None if it can't be told."""
+    index = df.index[df.index.notna()].unique()
+    if len(index) < 2:
+        return None
+    return infer_interval(pd.DataFrame(index=index.sort_values()))
+
+
+_AGGREGATION_BY_STATISTIC = {
+    StatisticType.AVG: "mean",
+    StatisticType.SUM: "sum",
+    StatisticType.MIN: "min",
+    StatisticType.MAX: "max",
+    StatisticType.SAMPLE: "end",
+}
+
+
+def _aggregation_methods(
+    columns, specs_by_alias: dict[str, VariableSpec], file
+) -> dict[str, str]:
+    """Each column's aggregation method, from its raw data's statistic."""
+    methods = {}
+    for column in columns:
+        spec = specs_by_alias[column]
+        if spec.variable_type == VariableType.QUALITY_FLAG:
+            # Flags have no statistic. 0 means no issue in every scheme the
+            # loggers use (EasyFlux 1-9, SmartFlux 0/1/2, -1 calibration
+            # markers), so a period takes its worst record.
+            methods[column] = "extreme"
+            continue
+        statistic = spec.raw_statistic_type
+        if statistic not in _AGGREGATION_BY_STATISTIC:
+            raise ValueError(
+                f"{column} in {file} is recorded faster than the site's time "
+                f"step, but its statistic ({statistic}) can't be combined from "
+                "shorter periods"
+            )
+        methods[column] = _AGGREGATION_BY_STATISTIC[statistic]
+    return methods
 
 
 def _filter_variables(df: pd.DataFrame, variables: set) -> pd.DataFrame:
