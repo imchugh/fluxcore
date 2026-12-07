@@ -7,8 +7,9 @@ build_dataframe_from_context(ctx, quantities, start_date) -> pd.DataFrame
 build_dataframe_and_specs(ctx, quantities, start_date)
     -> (pd.DataFrame, dict[str, VariableSpec])
 build_dataframe(file_groups, specs_by_alias, n_samples, start_date,
-                flux_file, time_step, quantities)
+                flux_file, time_step, quantities, valid_from, valid_to)
     -> pd.DataFrame
+plausible_record_window(date_commissioned, now) -> (valid_from, valid_to)
 """
 
 import logging
@@ -40,6 +41,65 @@ from fluxcore.services.metadata.variable_registry import (
 )
 
 logger = logging.getLogger(__name__)
+
+# A raw record stamped this long before the site's commissioning date, or
+# this far in the future, can only come from a wrong logger clock (e.g. a
+# clock reset to its epoch after a power loss). The pre-commissioning margin
+# keeps installation/test-period records, which commonly predate the recorded
+# commissioning date by days to weeks.
+PRE_COMMISSIONING_TOLERANCE = pd.Timedelta(days=365)
+FUTURE_TOLERANCE = pd.Timedelta(days=1)
+
+
+def plausible_record_window(
+    date_commissioned=None, now: pd.Timestamp | None = None
+) -> tuple[pd.Timestamp | None, pd.Timestamp]:
+    """(valid_from, valid_to) bounds for raw record timestamps.
+
+    valid_from is ``date_commissioned`` less PRE_COMMISSIONING_TOLERANCE
+    (None if the commissioning date is unknown); valid_to is ``now`` (default
+    the current time) plus FUTURE_TOLERANCE, which also absorbs any offset
+    between the machine's clock and the site's logger time zone.
+    """
+    if now is None:
+        now = pd.Timestamp.now()
+    valid_from = (
+        pd.Timestamp(date_commissioned) - PRE_COMMISSIONING_TOLERANCE
+        if date_commissioned is not None
+        else None
+    )
+    return valid_from, now + FUTURE_TOLERANCE
+
+
+def _drop_implausible_timestamps(
+    df: pd.DataFrame,
+    valid_from: pd.Timestamp | None,
+    valid_to: pd.Timestamp | None,
+    file,
+) -> pd.DataFrame:
+    """Drop records outside [valid_from, valid_to], logging how many."""
+    if df.empty or (valid_from is None and valid_to is None):
+        return df
+    keep = pd.Series(True, index=df.index)
+    if valid_from is not None:
+        keep &= df.index >= valid_from
+    if valid_to is not None:
+        keep &= df.index <= valid_to
+    n_dropped = int((~keep).sum())
+    if n_dropped:
+        dropped = df.index[~keep.to_numpy()]
+        logger.warning(
+            "Dropped %d record(s) from %s stamped outside the plausible window "
+            "%s to %s (%s to %s): wrong logger clock?",
+            n_dropped,
+            file,
+            valid_from,
+            valid_to,
+            dropped.min(),
+            dropped.max(),
+        )
+        df = df[keep.to_numpy()]
+    return df
 
 
 def build_dataframe_from_context(
@@ -83,6 +143,9 @@ def build_dataframe_and_specs(
     specs_by_alias = build_variable_registry(
         runtime_cfg=runtime_cfg, file_groups=file_groups
     )
+    valid_from, valid_to = plausible_record_window(
+        getattr(ctx.metadata, "date_commissioned", None)
+    )
 
     df = build_dataframe(
         file_groups=file_groups,
@@ -92,6 +155,8 @@ def build_dataframe_and_specs(
         start_date=start_date,
         flux_file=runtime_cfg.flux_file,
         time_step=ctx.metadata.time_step,
+        valid_from=valid_from,
+        valid_to=valid_to,
     )
     return df, specs_by_alias
 
@@ -104,8 +169,15 @@ def build_dataframe(
     flux_file: str | None = None,
     time_step: int | None = None,
     quantities: set[str] | None = None,
+    valid_from: pd.Timestamp | None = None,
+    valid_to: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     """Build the canonical dataframe.
+
+    Raw records stamped before ``valid_from`` or after ``valid_to`` are
+    dropped as each file is read, with a warning (a wrong logger clock; see
+    plausible_record_window, which build_dataframe_and_specs uses to set
+    them from the site's commissioning date).
 
     When ``quantities`` is supplied, the specs_by_alias is filtered to only entries
     where ``spec.quantity in quantities``, and ``file_groups`` is further
@@ -186,6 +258,8 @@ def build_dataframe(
             n_samples=n_samples,
             start_date=start_date,
             time_step=time_step,
+            valid_from=valid_from,
+            valid_to=valid_to,
         )
         if not group_df.columns.empty:
             # Only trust flux_index from a group that actually has rows
@@ -284,6 +358,8 @@ def _build_file_group_dataframe(
     n_samples: int | None = None,
     start_date: pd.Timestamp | None = None,
     time_step: int | None = None,
+    valid_from: pd.Timestamp | None = None,
+    valid_to: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     """Load and process all files in a file group.
 
@@ -320,6 +396,7 @@ def _build_file_group_dataframe(
     dfs = []
     for file in file_group.variables_by_file:
         df = loader(file)
+        df = _drop_implausible_timestamps(df, valid_from, valid_to, file)
 
         if start_date is not None and (df.empty or df.index.max() < start_date):
             continue

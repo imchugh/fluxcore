@@ -130,6 +130,58 @@ class BuildFileGroupDataframeTestCase(unittest.TestCase):
         self.assertEqual(len(out), 0)
 
 
+class ImplausibleTimestampTestCase(BuildFileGroupDataframeTestCase):
+    """Records from a wrong logger clock are dropped as each file is read."""
+
+    def _build_window(self, frames_by_file, expected, valid_from, valid_to):
+        return dataframe_builder._build_file_group_dataframe(
+            file_group=_file_group(frames_by_file, expected),
+            loader=lambda f: frames_by_file[f],
+            specs_by_alias=_registry(*expected),
+            time_step=30,
+            valid_from=valid_from,
+            valid_to=valid_to,
+        )
+
+    def test_clock_reset_records_are_dropped(self):
+        # A logger whose clock reset to 1988 mid-file, then was set right.
+        bogus = _frame("1988-02-16 15:30", 3, Ta=9.0)
+        good = _frame("2026-11-04 08:30", 3, Ta=1.0)
+        frames = {"master.dat": pd.concat([good, bogus])}
+        valid_from, valid_to = dataframe_builder.plausible_record_window(
+            "2012-12-01", now=pd.Timestamp("2026-12-08 12:00")
+        )
+        with self.assertLogs(dataframe_builder.logger, "WARNING") as logs:
+            out = self._build_window(frames, ["Ta"], valid_from, valid_to)
+
+        self.assertEqual(out.index.min(), pd.Timestamp("2026-11-04 08:30"))
+        self.assertEqual(len(out), 3)
+        self.assertIn("Dropped 3 record(s)", logs.output[0])
+
+    def test_future_records_are_dropped(self):
+        frames = {"master.dat": _frame("2026-12-08 11:00", 4, Ta=1.0)}
+        valid_from, valid_to = dataframe_builder.plausible_record_window(
+            None, now=pd.Timestamp("2026-12-07 11:30")
+        )
+        with self.assertLogs(dataframe_builder.logger, "WARNING"):
+            out = self._build_window(frames, ["Ta"], valid_from, valid_to)
+        self.assertEqual(out.index.max(), pd.Timestamp("2026-12-08 11:30"))
+
+    def test_install_period_before_commissioning_is_kept(self):
+        # Test records a few weeks before the recorded commissioning date.
+        frames = {"master.dat": _frame("2024-08-25 11:00", 4, Ta=1.0)}
+        valid_from, valid_to = dataframe_builder.plausible_record_window(
+            "2024-09-11", now=pd.Timestamp("2026-12-08")
+        )
+        out = self._build_window(frames, ["Ta"], valid_from, valid_to)
+        self.assertEqual(len(out), 4)
+
+    def test_no_window_keeps_everything(self):
+        frames = {"master.dat": _frame("1988-02-16 15:30", 3, Ta=1.0)}
+        out = self._build_window(frames, ["Ta"], None, None)
+        self.assertEqual(len(out), 3)
+
+
 class FasterTableAggregationTestCase(BuildFileGroupDataframeTestCase):
     def _ten_minute(self, start, n, value=1.0):
         idx = pd.date_range(start, periods=n, freq="10min", name="time")
