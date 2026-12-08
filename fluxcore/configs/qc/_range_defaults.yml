@@ -46,6 +46,7 @@ Diag:
   IRGA: [0, 500]
   SONIC: [0, 500]
 
+EC: [0, 8]                        # soil bulk EC (dS/m): CS650/CS655 rated range
 ER: [0, 30]                       # migrated
 
 FAPAR: [0, 1]                     # migrated
