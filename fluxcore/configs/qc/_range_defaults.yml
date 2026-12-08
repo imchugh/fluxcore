@@ -116,6 +116,23 @@ Uz:
   Sd: [0, 1.5]                   # PFP sites
   Vr: [0, 2.25]
 
+# U/V/W: the same wind components after coordinate rotation (Ux/Uy/Uz are
+# unrotated sonic coordinates); same bounds.
+U:
+  Av: [-20, 20]
+  Sd: [0, 3]
+  Vr: [0, 9]
+
+V:
+  Av: [-20, 20]
+  Sd: [0, 3]
+  Vr: [0, 9]
+
+W:
+  Av: [-1, 1]
+  Sd: [0, 1.5]
+  Vr: [0, 2.25]
+
 UxA: [-1, 1]
 UxC: [-4, 4]
 UxT: [-2, 2]

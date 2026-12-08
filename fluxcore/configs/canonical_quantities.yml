@@ -366,8 +366,8 @@ Tv:
   - degC
   - K
 U:
-  long_name: Wind speed, east component
-  standard_name: eastward_wind
+  long_name: Longitudinal wind velocity component, rotated coordinates
+  standard_name: null
   standard_units: m/s
   valid_input_units:
   - m/s
@@ -465,8 +465,8 @@ UzT:
   valid_input_units:
   - m.degC/s
 V:
-  long_name: Wind speed, north component
-  standard_name: northward_wind
+  long_name: Lateral wind velocity component, rotated coordinates
+  standard_name: null
   standard_units: m/s
   valid_input_units:
   - m/s
@@ -489,7 +489,7 @@ Vbat:
   valid_input_units:
   - V
 W:
-  long_name: Wind speed, vertical component
+  long_name: Vertical wind velocity component, rotated coordinates
   standard_name: null
   standard_units: m/s
   valid_input_units:
