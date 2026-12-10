@@ -389,3 +389,56 @@ class FluxExtentTruncationTestCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _spec(alias, quantity, site_units, canonical_units, begin=None, end=None):
+    return SimpleNamespace(
+        alias=alias,
+        canonical_name=alias.split("#")[0],
+        quantity=quantity,
+        site_units=site_units,
+        canonical_units=canonical_units,
+        statistic_type=StatisticType.AVG,
+        raw_statistic_type=StatisticType.AVG,
+        variable_type=VariableType.CONTINUOUS,
+        begin=begin,
+        end=end,
+        calculate_from=None,
+    )
+
+
+class AuxiliaryConversionTestCase(unittest.TestCase):
+    """A mixing-ratio covariance is rebased with the site's dry-air density."""
+
+    def setUp(self):
+        idx = pd.date_range("2024-01-01 00:30", periods=4, freq="30min", name="time")
+        self.df = pd.DataFrame(
+            {
+                "UzC#0": [0.5, 0.5, np.nan, np.nan],  # already mg/m^2/s
+                "UzC#1": [np.nan, np.nan, 2.0, 2.0],  # m.umol/mol/s
+                "Rhod#0": [1.0, 1.0, 0.9, 0.8],
+            },
+            index=idx,
+        )
+        self.specs = {
+            "UzC#0": _spec(
+                "UzC#0", "UzC", "mg/m^2/s", "mg/m^2/s", end="2024-01-01 01:00"
+            ),
+            "UzC#1": _spec(
+                "UzC#1", "UzC", "m.umol/mol/s", "mg/m^2/s", begin="2024-01-01 01:30"
+            ),
+            "Rhod#0": _spec("Rhod#0", "Rhod", "kg/m^3", "kg/m^3"),
+        }
+
+    def test_only_the_mixing_ratio_era_is_rebased(self):
+        out = dataframe_builder._apply_conversions(self.df.copy(), self.specs)
+        self.assertEqual(out["UzC#1"].iloc[2], 2.0)  # left for the next step
+        out = dataframe_builder._apply_auxiliary_conversions(out, self.specs)
+        np.testing.assert_allclose(out["UzC#0"].iloc[:2], [0.5, 0.5])
+        moles = np.array([0.9, 0.8]) * 1000 / 28.97
+        np.testing.assert_allclose(out["UzC#1"].iloc[2:], moles * 2.0 * 44.01 / 1000)
+
+    def test_missing_density_variable_raises(self):
+        specs = {k: v for k, v in self.specs.items() if k != "Rhod#0"}
+        with self.assertRaisesRegex(ValueError, "needs one Rhod variable"):
+            dataframe_builder._apply_auxiliary_conversions(self.df.copy(), specs)

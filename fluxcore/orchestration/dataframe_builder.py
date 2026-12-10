@@ -186,7 +186,10 @@ def build_dataframe(
 
     Step 1 — per file group: load all files, apply aliasing, conversions,
               condition, and concatenate vertically.
-    Step 2 — concatenate all file groups horizontally.
+    Step 2 — concatenate all file groups horizontally, then convert the raw
+              columns whose units need other quantities (e.g. a mixing-ratio
+              covariance needs the dry-air density; see
+              _apply_auxiliary_conversions).
     Step 3 — merge overlapping instrument periods into single columns.
     Step 4 — rename aliased columns to canonical output names, then fill
               each calculated input's period (calculate_from) from its
@@ -214,18 +217,29 @@ def build_dataframe(
             for alias, spec in specs_by_alias.items()
             if spec.quantity in quantities
         }
-        # A kept variable's calculated period needs its source variables
-        # too; they're built for the calculation and dropped afterwards.
+        # A kept variable's unit conversion may need other quantities, and
+        # a calculated period (its own or theirs) its source variables; they're
+        # built for the purpose and dropped afterwards.
+        auxiliary = {
+            quantity
+            for spec in kept.values()
+            for quantity in unit_conversions.auxiliary_quantities(spec.site_units)
+        }
+        needed = {
+            alias: spec
+            for alias, spec in specs_by_alias.items()
+            if alias in kept or spec.quantity in auxiliary
+        }
         sources = {
             source
-            for spec in kept.values()
+            for spec in needed.values()
             if spec.calculate_from
             for source in spec.calculate_from
         }
         extra = {
             alias: spec
             for alias, spec in specs_by_alias.items()
-            if spec.canonical_name in sources and alias not in kept
+            if (spec.canonical_name in sources or alias in needed) and alias not in kept
         }
         helper_columns = {canonical_output_name(s) for s in extra.values()} - {
             canonical_output_name(s) for s in kept.values()
@@ -280,6 +294,7 @@ def build_dataframe(
         # can treat "no new data yet" as a normal, empty result.
         return empty
     df = pd.concat(dfs, axis=1)
+    df = _apply_auxiliary_conversions(df=df, specs_by_alias=specs_by_alias)
 
     # Step 3
     df = _merge_overlapping_variables(df=df, specs_by_alias=specs_by_alias)
@@ -579,6 +594,9 @@ def _apply_conversions(
             # INVALID_COUNT: pass through unchanged
             continue
 
+        if unit_conversions.auxiliary_quantities(from_units):
+            continue  # needs other quantities: _apply_auxiliary_conversions
+
         if from_units != spec.canonical_units:
             converter = unit_conversions.get_unit_conversion(spec.quantity)
             try:
@@ -590,6 +608,71 @@ def _apply_conversions(
                 ) from e
             df[variable] = result
 
+    return df
+
+
+def _apply_auxiliary_conversions(
+    df: pd.DataFrame,
+    specs_by_alias: dict[str, VariableSpec],
+) -> pd.DataFrame:
+    """Convert the raw columns whose units need other quantities.
+
+    _apply_conversions leaves these alone (unit_conversions.
+    AUXILIARY_QUANTITIES lists them). They're converted here, on the joined
+    frame and before stitching, one raw column at a time, so a stitched
+    variable's other inputs are untouched. The other quantities come from a
+    provisional assembly of the frame (stitched, canonical names, calculated
+    inputs filled), so they can come from any file or be calculated. Each
+    must be exactly one of the site's variables.
+    """
+    deferred = {
+        alias: spec
+        for alias, spec in specs_by_alias.items()
+        if alias in df.columns
+        and unit_conversions.auxiliary_quantities(spec.site_units)
+    }
+    if not deferred:
+        return df
+
+    assembled = _apply_calculated_inputs(
+        df=_rename_to_canonical(
+            df=_merge_overlapping_variables(
+                df=df.copy(), specs_by_alias=specs_by_alias
+            ),
+            specs_by_alias=specs_by_alias,
+        ),
+        specs_by_alias=specs_by_alias,
+    )
+    for alias, spec in deferred.items():
+        auxiliary = {}
+        for quantity in unit_conversions.auxiliary_quantities(spec.site_units):
+            columns = {
+                canonical_output_name(s)
+                for s in specs_by_alias.values()
+                if s.quantity == quantity
+            }
+            if len(columns) != 1:
+                raise ValueError(
+                    f"{spec.canonical_name} is in {spec.site_units!r}, whose "
+                    f"conversion needs one {quantity} variable; the site has "
+                    f"{sorted(columns) or 'none'}"
+                )
+            (column,) = columns
+            auxiliary[quantity] = (
+                assembled[column]
+                if column in assembled.columns
+                else pd.Series(float("nan"), index=df.index)
+            )
+        converter = unit_conversions.get_unit_conversion(spec.quantity)
+        try:
+            df[alias] = converter(
+                data=df[alias], from_units=spec.site_units, **auxiliary
+            )
+        except Exception as e:
+            raise RuntimeError(
+                f"Unit conversion failed for {alias!r} "
+                f"({spec.site_units!r} → {spec.canonical_units!r})"
+            ) from e
     return df
 
 

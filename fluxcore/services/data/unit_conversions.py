@@ -6,13 +6,44 @@ quantity name; `get_unit_conversion` looks it back up. Each conversion
 function raises ValueError for an unrecognized `from_units` rather than
 returning None. Physical calculations between quantities live in
 services/data/calculations.py.
+
+A few raw units can't be converted from the data alone. Their conversion also
+takes other quantities (canonical units, aligned with the data) as keyword
+arguments; AUXILIARY_QUANTITIES lists which. The dataframe builder applies
+these once the site's whole frame is assembled.
 """
 
 import numpy as np
 
-from fluxcore.domain.constants import CO2_MOL_MASS, H2O_MOL_MASS, ZERO_C_IN_K
+from fluxcore.domain.constants import (
+    CO2_MOL_MASS,
+    DRY_AIR_MOL_MASS,
+    H2O_MOL_MASS,
+    ZERO_C_IN_K,
+)
 
 CONVERSION_REGISTRY = {}
+
+# Raw units whose conversion needs other quantities, by the quantities needed.
+# Closed-path IRGAs (e.g. the EC155) report dry mole fractions, so their
+# covariances are wind x mixing ratio; rebasing them to density form needs the
+# dry-air density.
+AUXILIARY_QUANTITIES = {
+    "m.umol/mol/s": ("Rhod",),
+    "m.mmol/mol/s": ("Rhod",),
+}
+
+
+def auxiliary_quantities(from_units) -> tuple[str, ...]:
+    """The other quantities a conversion from `from_units` needs (often none)."""
+    return AUXILIARY_QUANTITIES.get(from_units, ())
+
+
+def _dry_air_molar_density(Rhod):
+    """Dry-air molar density (mol/m^3) from dry-air density (kg/m^3)."""
+    if Rhod is None:
+        raise ValueError("a mixing-ratio covariance needs the dry-air density Rhod")
+    return Rhod * 1000 / DRY_AIR_MOL_MASS
 
 
 def register_conversion(*quantities):
@@ -35,12 +66,46 @@ def convert_CO2_flux(data, from_units="mg/m^2/s"):
 
 
 @register_conversion("UxC", "UyC", "UzC")
-def convert_CO2_covariance(data, from_units="umol/m^2/s"):
-    """Convert a wind-CO2 covariance from umol/m^2/s to canonical mg/m^2/s."""
+def convert_CO2_covariance(data, from_units="umol/m^2/s", Rhod=None):
+    """Convert a wind-CO2 covariance to canonical mg/m^2/s.
+
+    "m.umol/mol/s" is a covariance with the CO2 dry mole fraction (closed-path
+    IRGAs). Scaled by the dry-air molar density it is the flux itself, with
+    no density (WPL) terms left to correct for, so it takes the density
+    covariance's place: L3 doesn't apply WPL to a closed-path IRGA.
+    """
     if from_units == "umol/m^2/s":
         return data * CO2_MOL_MASS / 1000
+    if from_units == "m.umol/mol/s":
+        return _dry_air_molar_density(Rhod) * data * CO2_MOL_MASS / 1000
     raise ValueError(
         f"Unsupported from_units {from_units!r} for CO2 covariance conversion"
+    )
+
+
+@register_conversion("UxA", "UyA", "UzA")
+def convert_H2O_covariance(data, from_units="mmol/m^2/s", Rhod=None):
+    """Convert a wind-H2O covariance to canonical g/m^2/s.
+
+    "m.mmol/mol/s" is a covariance with the H2O dry mole fraction, rebased
+    as for CO2 (see convert_CO2_covariance).
+    """
+    if from_units == "mmol/m^2/s":
+        return data * H2O_MOL_MASS / 1000
+    if from_units == "m.mmol/mol/s":
+        return _dry_air_molar_density(Rhod) * data * H2O_MOL_MASS / 1000
+    raise ValueError(
+        f"Unsupported from_units {from_units!r} for H2O covariance conversion"
+    )
+
+
+@register_conversion("Rhod", "Rhoa")
+def convert_air_density(data, from_units="g/m^3"):
+    """Convert an air density from g/m^3 to canonical kg/m^3."""
+    if from_units == "g/m^3":
+        return data / 1000
+    raise ValueError(
+        f"Unsupported from_units {from_units!r} for air density conversion"
     )
 
 

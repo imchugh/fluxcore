@@ -5,7 +5,12 @@ import unittest
 import numpy as np
 import yaml
 
-from fluxcore.domain.constants import CO2_MOL_MASS, CONFIG_PATH, H2O_MOL_MASS
+from fluxcore.domain.constants import (
+    CO2_MOL_MASS,
+    CONFIG_PATH,
+    DRY_AIR_MOL_MASS,
+    H2O_MOL_MASS,
+)
 from fluxcore.services.data import unit_conversions as uc
 
 
@@ -81,7 +86,33 @@ class UnitConversionsTestCase(unittest.TestCase):
                 with self.subTest(quantity=name, units=units):
                     converter = uc.get_unit_conversion(name)
                     self.assertIsNotNone(converter)
-                    converter(np.array([1.0]), from_units=units)
+                    auxiliary = {
+                        q: np.array([1.0]) for q in uc.auxiliary_quantities(units)
+                    }
+                    converter(np.array([1.0]), from_units=units, **auxiliary)
+
+    def test_mixing_ratio_covariances_need_dry_air_density(self):
+        cov, Rhod = np.array([2.0]), np.array([0.9])
+        moles = 0.9 * 1000 / DRY_AIR_MOL_MASS  # dry air, mol/m^3
+        np.testing.assert_allclose(
+            uc.convert_CO2_covariance(cov, from_units="m.umol/mol/s", Rhod=Rhod),
+            moles * 2.0 * CO2_MOL_MASS / 1000,
+        )
+        np.testing.assert_allclose(
+            uc.convert_H2O_covariance(cov, from_units="m.mmol/mol/s", Rhod=Rhod),
+            moles * 2.0 * H2O_MOL_MASS / 1000,
+        )
+        np.testing.assert_allclose(
+            uc.convert_H2O_covariance(cov, from_units="mmol/m^2/s"),
+            2.0 * H2O_MOL_MASS / 1000,
+        )
+        self.assertEqual(uc.auxiliary_quantities("m.umol/mol/s"), ("Rhod",))
+        self.assertEqual(uc.auxiliary_quantities("mg/m^2/s"), ())
+        with self.assertRaises(ValueError):
+            uc.convert_CO2_covariance(cov, from_units="m.umol/mol/s")
+        for quantity in ("UxA", "UyA", "UzA"):
+            self.assertIs(uc.get_unit_conversion(quantity), uc.convert_H2O_covariance)
+        np.testing.assert_allclose(uc.convert_air_density(np.array([900.0])), 0.9)
 
     def test_diagnostic_valid_count_becomes_invalid_count(self):
         np.testing.assert_allclose(
@@ -93,6 +124,8 @@ class UnitConversionsTestCase(unittest.TestCase):
         funcs = (
             uc.convert_CO2_flux,
             uc.convert_CO2_covariance,
+            uc.convert_H2O_covariance,
+            uc.convert_air_density,
             uc.convert_CO2_mole_fraction,
             uc.convert_RH,
             uc.convert_Sws,

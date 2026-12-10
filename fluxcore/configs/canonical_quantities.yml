@@ -235,12 +235,14 @@ Rhoa:
   standard_units: kg/m^3
   valid_input_units:
   - kg/m^3
+  - g/m^3
 Rhod:
   long_name: Density of dry air
   standard_name: null
   standard_units: kg/m^3
   valid_input_units:
   - kg/m^3
+  - g/m^3
 SH:
   long_name: Specific humidity
   standard_name: specific_humidity
@@ -383,6 +385,8 @@ UxA:
   standard_units: g/m^2/s
   valid_input_units:
   - g/m^2/s
+  - mmol/m^2/s
+  - m.mmol/mol/s
 UxC:
   long_name: Covariance of Ux and CO2
   standard_name: null
@@ -390,6 +394,7 @@ UxC:
   valid_input_units:
   - mg/m^2/s
   - umol/m^2/s
+  - m.umol/mol/s
 UxT:
   long_name: Covariance of Ux and T
   standard_name: null
@@ -420,6 +425,8 @@ UyA:
   standard_units: g/m^2/s
   valid_input_units:
   - g/m^2/s
+  - mmol/m^2/s
+  - m.mmol/mol/s
 UyC:
   long_name: Covariance of Uy and CO2
   standard_name: null
@@ -427,6 +434,7 @@ UyC:
   valid_input_units:
   - mg/m^2/s
   - umol/m^2/s
+  - m.umol/mol/s
 UyT:
   long_name: Covariance of Uy and T
   standard_name: null
@@ -451,6 +459,8 @@ UzA:
   standard_units: g/m^2/s
   valid_input_units:
   - g/m^2/s
+  - mmol/m^2/s
+  - m.mmol/mol/s
 UzC:
   long_name: Covariance of Uz and CO2
   standard_name: null
@@ -458,6 +468,7 @@ UzC:
   valid_input_units:
   - mg/m^2/s
   - umol/m^2/s
+  - m.umol/mol/s
 UzT:
   long_name: Covariance of Uz and T
   standard_name: null
