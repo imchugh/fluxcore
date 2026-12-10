@@ -12,7 +12,9 @@ sensors that go with it (each an ordered list: the first reporting sensor
 wins, so another array's sensor can stand in for a missing or failed one).
 Each plate is corrected for storage with its own depth and sensors, and Fg is
 the mean of the arrays reporting; Ts and Sws are the means of the arrays'
-sensors. A site with no soil_arrays gets no L3 Fg, Ts or Sws.
+sensors. An array whose Ts or Sws list has no sensor reporting drops out of
+the mean for that record, which is flagged: an uncorrected plate never enters
+Fg. A site with no soil_arrays gets no L3 Fg, Ts or Sws.
 
 The site file holds processing choices only, as deltas over
 configs/l3/_l3_defaults.yml. Site and installation facts are not configured

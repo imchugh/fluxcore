@@ -28,8 +28,9 @@ correct_fg_for_storage: true
 # so a sensor from another array can stand in where an array has none of its own
 # or its own has failed. Each plate is corrected for storage with its own depth
 # (its `height` attr) and sensors; Fg is the mean of the arrays reporting, and Ts
-# and Sws the means of the arrays' chosen sensors. Keys are free labels (by
-# convention the horizontal-location letter).
+# and Sws the means of the arrays' chosen sensors. An array with no Ts or no Sws
+# reporting (fallbacks included) drops out of Fg for that record, flagged. Keys
+# are free labels (by convention the horizontal-location letter).
 soil_arrays:
   a: {Fg: Fg_0.08ma, Ts: [Ts_0.04ma], Sws: [Sws_0.05ma]}
   b:
