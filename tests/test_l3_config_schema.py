@@ -49,17 +49,7 @@ CALPERUM_PFP_SERIES = {
     "Fsd": ("merge", ["Fsd", "Fsd_b"]),
     "RH": ("merge", ["RH_2m"]),
     "Ta": ("merge", ["Ta_2m", "Ta_SONIC_Av"]),
-    **{
-        f"{q}{suffix}": ("average", [f"{q}_{d}{h}" for h in "abc"])
-        for q, depths in {
-            "Ts": ["0.08m", "0.1m", "0.25m", "0.5m", "1m", "1.8m"],
-            "Sws": ["0.1m", "0.25m", "0.5m", "1m", "1.8m"],
-            "Fg": ["0.08m"],
-        }.items()
-        for d in depths
-        for suffix in ([f"_{d}", ""] if d == depths[0] else [f"_{d}"])
-    },
-}
+}  # soil: from soil_arrays, which have no default
 CALPERUM_DEPARTURES = {
     "AH": ("merge", ["AH_IRGA_Av", "AH_2m"]),
     "Ws": ("merge", ["Ws_SONIC_Av", "Ws_8m_Av", "Ws_2m_Av"]),
@@ -67,6 +57,10 @@ CALPERUM_DEPARTURES = {
 }
 
 
+CALPERUM_ARRAYS = {
+    h: {"Fg": f"Fg_0.08m{h}", "Ts": [f"Ts_0.08m{h}"], "Sws": [f"Sws_0.1m{h}"]}
+    for h in "abc"
+}
 CALPERUM_ATTRS = {"flux_system": "TERNFLUX", "canopy_height": 3.0}
 SOIL_ATTRS = {"soil_bulk_density": 1400, "soil_organic_content": 0.02}
 
@@ -118,9 +112,25 @@ class L3StructureTestCase(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 L3ConfigSchema(site="X", series={"Ta": bad})
 
-    def test_fluxes_are_not_series(self):
-        with self.assertRaises(ValidationError):
-            L3ConfigSchema(site="X", series={"Fco2": {"merge": ["Fco2"]}})
+    def test_fluxes_and_soil_are_not_series(self):
+        for q in ("Fco2", "Fg", "Ts", "Sws"):
+            with self.assertRaises(ValidationError):
+                L3ConfigSchema(site="X", series={q: {"merge": [f"{q}_a"]}})
+        L3ConfigSchema(site="X", series={"Ts_0.1m": {"average": ["Ts_0.1ma"]}})
+
+    def test_soil_array_structure(self):
+        good = {"Fg": "Fg_0.08ma", "Ts": ["Ts_0.04ma"], "Sws": ["Sws_0.05mb"]}
+        L3ConfigSchema(site="X", soil_arrays={"a": good})
+        for bad in (
+            {**good, "Ts": []},  # no sensor
+            {**good, "Ts": ["Sws_0.05ma"]},  # wrong quantity
+            {**good, "Fg": ["Fg_0.08ma"]},  # one plate, not a list
+            {**good, "Ta": ["Ta_2m"]},  # unknown slot
+        ):
+            with self.assertRaises(ValidationError):
+                L3ConfigSchema(site="X", soil_arrays={"a": bad})
+        with self.assertRaises(ValidationError):  # a plate in two arrays
+            L3ConfigSchema(site="X", soil_arrays={"a": good, "b": good})
 
     def test_site_facts_not_configurable(self):
         for key in ("massman", "soil"):
@@ -134,7 +144,8 @@ class L3StructureTestCase(unittest.TestCase):
 
 class L3ResolutionTestCase(unittest.TestCase):
     def test_calperum_defaults_reproduce_control_file(self):
-        cfg = _resolve()
+        schema = L3ConfigSchema(site="Calperum", soil_arrays=CALPERUM_ARRAYS)
+        cfg = _resolve(schema)
         got = {k: (s.method, s.sources) for k, s in cfg.series.items()}
         self.assertEqual(got, {**CALPERUM_PFP_SERIES, **CALPERUM_DEPARTURES})
         self.assertEqual(cfg.flux_preference, FluxPreference.CALCULATED)
@@ -148,6 +159,26 @@ class L3ResolutionTestCase(unittest.TestCase):
         self.assertEqual(
             cfg.defaulted, ["separation (LI-COR LI-7500RS, ... to ...)", "soil"]
         )
+
+    def test_no_soil_default(self):
+        log = "fluxcore.services.metadata.l3_config_schema"
+        with self.assertLogs(log, level="WARNING") as cm:
+            cfg = _resolve()
+        self.assertIn("no soil_arrays", cm.output[0])
+        self.assertEqual(cfg.soil_arrays, {})
+        self.assertFalse(set(cfg.series) & {"Fg", "Ts", "Sws", "Ts_0.08m"})
+        self.assertNotIn("soil", cfg.defaulted)  # nothing to correct
+
+    def test_soil_arrays_carried_and_checked(self):
+        log = "fluxcore.services.metadata.l3_config_schema"
+        two = {h: CALPERUM_ARRAYS[h] for h in "ab"}
+        with self.assertLogs(log, level="WARNING") as cm:
+            cfg = _resolve(L3ConfigSchema(site="Calperum", soil_arrays=two))
+        self.assertIn("Fg_0.08mc", cm.output[0])  # plate c in no array
+        self.assertEqual(cfg.soil_arrays["b"].Sws, ["Sws_0.1mb"])
+        bad = {"a": {**CALPERUM_ARRAYS["a"], "Ts": ["Ts_0.04ma"]}}
+        with self.assertRaises(ValueError):  # not in the store
+            _resolve(L3ConfigSchema(site="Calperum", soil_arrays=bad))
 
     def test_site_series_replaces_default(self):
         schema = L3ConfigSchema(
@@ -217,7 +248,7 @@ class L3ResolutionTestCase(unittest.TestCase):
         self.assertAlmostEqual(new.lateral_separation, 0.2)
         self.assertEqual(
             cfg.defaulted,
-            ["separation (LI-COR LI-7500A, ... to 2020-01-01T00:00:00)", "soil"],
+            ["separation (LI-COR LI-7500A, ... to 2020-01-01T00:00:00)"],
         )
 
     def test_integrated_instrument_has_zero_separation(self):
@@ -245,7 +276,8 @@ class L3ResolutionTestCase(unittest.TestCase):
         self.assertIn("zmd", cfg.defaulted)
 
     def test_soil_from_store_attrs(self):
-        cfg = _resolve(attrs=SOIL_ATTRS)
+        schema = L3ConfigSchema(site="Calperum", soil_arrays=CALPERUM_ARRAYS)
+        cfg = _resolve(schema, attrs=SOIL_ATTRS)
         self.assertEqual(
             (cfg.soil.bulk_density, cfg.soil.organic_content), (1400, 0.02)
         )

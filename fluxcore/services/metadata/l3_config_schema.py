@@ -4,8 +4,15 @@
 L3 is a lightweight backstop in the PyFluxPro mould. It calculates fluxes
 from the L2 covariances where those exist. Each final flux is then picked
 from the calculated or the ingested series by `flux_preference`, and the other
-series fills the gaps. L3 also merges and averages the met and soil series and
-corrects Fg for heat storage.
+series fills the gaps. L3 also merges and averages the met series, and builds
+Fg, Ts and Sws from the site's soil arrays, correcting Fg for heat storage.
+
+Soil arrays have no default. Each names one heat flux plate and the Ts and Sws
+sensors that go with it (each an ordered list: the first reporting sensor
+wins, so another array's sensor can stand in for a missing or failed one).
+Each plate is corrected for storage with its own depth and sensors, and Fg is
+the mean of the arrays reporting; Ts and Sws are the means of the arrays'
+sensors. A site with no soil_arrays gets no L3 Fg, Ts or Sws.
 
 The site file holds processing choices only, as deltas over
 configs/l3/_l3_defaults.yml. Site and installation facts are not configured
@@ -133,6 +140,42 @@ class SeriesSpec(BaseModel):
         return self.merge if self.merge is not None else self.average
 
 
+class SoilArray(BaseModel):
+    """One soil microsite: a heat flux plate and the sensors that go with it.
+
+    Ts and Sws are fallback lists: the first sensor reporting wins.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    Fg: str
+    Ts: list[str]
+    Sws: list[str]
+    comment: str | None = None
+
+    @model_validator(mode="after")
+    def check_quantities(self):
+        """Each member must be a plain variable of its slot's quantity."""
+        for q in SOIL_QUANTITIES:
+            names = getattr(self, q)
+            names = [names] if isinstance(names, str) else names
+            if not names:
+                raise ValueError(f"{q} must list at least one sensor")
+            for name in names:
+                try:
+                    p = parse_variable_name(name)
+                except VariableNameParseError as e:
+                    raise ValueError(f"{q}: {name!r} is not a variable name") from e
+                if p.quantity != q or p.qualifier or p.variable_type_id:
+                    raise ValueError(f"{q}: {name!r} is not a {q} sensor")
+        return self
+
+    @property
+    def sources(self) -> list[str]:
+        """Every variable the array uses."""
+        return [self.Fg, *self.Ts, *self.Sws]
+
+
 class L3ConfigSchema(BaseModel):
     """A site's L3 config file: processing choices over the shared defaults."""
 
@@ -141,9 +184,10 @@ class L3ConfigSchema(BaseModel):
     site: str
     flux_preference: FluxPreference | None = None
     correct_fg_for_storage: bool = True
+    soil_arrays: dict[str, SoilArray] = {}
     series: dict[str, SeriesSpec] = {}
 
-    @field_validator("series", mode="before")
+    @field_validator("series", "soil_arrays", mode="before")
     @classmethod
     def none_to_empty(cls, v):
         """A header-only section (`series:` with nothing under it) is empty."""
@@ -151,14 +195,29 @@ class L3ConfigSchema(BaseModel):
 
     @field_validator("series")
     @classmethod
-    def check_no_flux_series(cls, v):
-        """Final fluxes are chosen by flux_preference, not configured as series."""
+    def check_reserved_series(cls, v):
+        """Fluxes come from flux_preference and Fg/Ts/Sws from soil_arrays."""
         bad = sorted(set(v) & set(FLUX_QUANTITIES))
         if bad:
             raise ValueError(
                 f"series may not define {bad}: final fluxes are chosen by "
                 "flux_preference"
             )
+        bad = sorted(set(v) & set(SOIL_QUANTITIES))
+        if bad:
+            raise ValueError(
+                f"series may not define {bad}: they are built from soil_arrays"
+            )
+        return v
+
+    @field_validator("soil_arrays")
+    @classmethod
+    def check_plates_unique(cls, v):
+        """A plate belongs to one array only."""
+        plates = [a.Fg for a in v.values()]
+        dupes = sorted({p for p in plates if plates.count(p) > 1})
+        if dupes:
+            raise ValueError(f"plates in more than one soil array: {dupes}")
         return v
 
 
@@ -234,6 +293,8 @@ class SiteL3Config:
     irga_periods: list[IrgaPeriod]
     correct_fg_for_storage: bool
     soil: SoilProperties
+    # The site's soil microsites; empty: no L3 Fg, Ts or Sws.
+    soil_arrays: dict[str, SoilArray]
     series: dict[str, SeriesSpec]
 
     @property
@@ -247,7 +308,11 @@ class SiteL3Config:
             for p in self.irga_periods
             if p.separation_source == Provenance.DEFAULT
         ]
-        if self.correct_fg_for_storage and self.soil.source == Provenance.DEFAULT:
+        if (
+            self.correct_fg_for_storage
+            and self.soil_arrays
+            and self.soil.source == Provenance.DEFAULT
+        ):
             out.append("soil")
         return out
 
@@ -270,11 +335,6 @@ def _parsed(names: Iterable[str]) -> dict:
     return out
 
 
-def _depth(vertical_location: str) -> float:
-    """'0.08m' -> 0.08."""
-    return float(vertical_location.rstrip("m"))
-
-
 def default_series(
     heights: Mapping[str, float | None],
     flux_height: float | None,
@@ -282,25 +342,12 @@ def default_series(
 ) -> dict[str, SeriesSpec]:
     """Derive the default L3 series from the available variables.
 
-    Soil: each depth's sensors are averaged into {Q}_{depth}, and the bare {Q}
-    is the shallowest depth's average (or the average of any sensors without
-    a depth). Met and radiation: merged in merge_order's class order. A
-    series that would merely copy a same-named variable is left out.
+    Met and radiation, merged in merge_order's class order. Soil has no
+    default: Fg, Ts and Sws come from the site's soil_arrays. A series that
+    would merely copy a same-named variable is left out.
     """
     parsed = _parsed(heights)
     series: dict[str, SeriesSpec] = {}
-
-    for q in SOIL_QUANTITIES:
-        groups: dict[str | None, list[str]] = {}
-        for name, p in parsed.items():
-            if p.quantity == q and p.qualifier is None and p.statistic_id is None:
-                groups.setdefault(p.vertical_location, []).append(name)
-        depths = sorted((d for d in groups if d is not None), key=_depth)
-        for d in depths:
-            series[f"{q}_{d}"] = SeriesSpec(average=sorted(groups[d]))
-        bare = groups.get(None) or (groups[depths[0]] if depths else None)
-        if bare:
-            series[q] = SeriesSpec(average=sorted(bare))
 
     def slow_key(name):
         h = heights.get(name)
@@ -393,6 +440,22 @@ def _resolve_soil(attrs: Mapping, defaults: dict) -> SoilProperties:
     return SoilProperties(**defaults["default_soil"], source=Provenance.DEFAULT)
 
 
+def _warn_unpaired_plates(
+    site: str, heights: Mapping[str, float | None], arrays: Mapping[str, SoilArray]
+) -> None:
+    plates = sorted(
+        n
+        for n, p in _parsed(heights).items()
+        if p.quantity == "Fg" and p.qualifier is None and p.statistic_id is None
+    )
+    if plates and not arrays:
+        logger.warning(f"{site}: no soil_arrays, so L3 makes no Fg, Ts or Sws")
+        return
+    unpaired = sorted(set(plates) - {a.Fg for a in arrays.values()})
+    if unpaired:
+        logger.warning(f"{site}: plates in no soil array, left out of Fg: {unpaired}")
+
+
 def resolve_l3_config(
     schema: L3ConfigSchema,
     *,
@@ -465,6 +528,18 @@ def resolve_l3_config(
         )
     series.update(schema.series)
 
+    unknown_soil = {
+        f"{key}: {src}"
+        for key, array in schema.soil_arrays.items()
+        for src in array.sources
+        if src not in heights
+    }
+    if unknown_soil:
+        raise ValueError(
+            f"{site}: soil array sensors not in the L2 store: {sorted(unknown_soil)}"
+        )
+    _warn_unpaired_plates(site, heights, schema.soil_arrays)
+
     config = SiteL3Config(
         site_name=site,
         flux_preference=preference,
@@ -474,6 +549,7 @@ def resolve_l3_config(
         irga_periods=irga_periods,
         correct_fg_for_storage=schema.correct_fg_for_storage,
         soil=soil,
+        soil_arrays=dict(schema.soil_arrays),
         series=series,
     )
 
