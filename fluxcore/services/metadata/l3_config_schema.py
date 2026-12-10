@@ -7,17 +7,23 @@ from the calculated or the ingested series by `flux_preference`, and the other
 series fills the gaps. L3 also merges and averages the met and soil series and
 corrects Fg for heat storage.
 
-A site file holds only deltas, like the L2 QC config. Everything else is
-derived from configs/l3/_l3_defaults.yml and from the L2 store itself: its
-variable names, their `height` attrs, and the `flux_system`, `canopy_height`
-and instrument-history attrs.
+The site file holds processing choices only, as deltas over
+configs/l3/_l3_defaults.yml. Site and installation facts are not configured
+here: they are set at L1 from the network's metadata and read from the L2
+store's attrs. Where a fact is absent, a network default stands in and the
+resolved config records that:
 
-Massman geometry is resolved with provenance. Each value comes from the site
-file, the network's metadata (passed in by the caller, e.g. TERN's site DB),
-the instrument (integrated sonic/IRGA heads have zero separation), a
-derivation (zmd from heights), or a network default. `geometry_policy` decides
-what happens when a default would be used: allow (silently, recorded),
-flag (warn, recorded) or forbid (raise).
+- global attrs: `canopy_height` (for zmd), `soil_bulk_density` (kg/m^3) and
+  `soil_organic_content` (mass fraction);
+- the flux variables' `height` attr (for zmd);
+- the IRGA periods of the CO2 covariance's instrument history, each of which
+  may carry `north_separation` / `east_separation` (m, IRGA relative to the
+  sonic, EddyPro convention).
+
+Instrument-model constants (path dimensions, integrated head, closed path)
+are reference data in the defaults file, looked up by instrument name.
+`geometry_policy` decides what happens when Massman geometry would come from
+a default: allow (silently, recorded), flag (warn, recorded) or forbid (raise).
 """
 
 import logging
@@ -56,6 +62,12 @@ FLUX_CALCULATION_INPUTS = (
     "UxC", "UyC", "UzC",
     "Tv_SONIC_Av", "ps",
 )  # fmt: skip
+# Store attrs L3 reads site facts from.
+SOIL_ATTRS = {
+    "bulk_density": "soil_bulk_density",
+    "organic_content": "soil_organic_content",
+}
+SEPARATION_KEYS = ("north_separation", "east_separation")
 
 
 class FluxPreference(StrEnum):
@@ -74,13 +86,12 @@ class GeometryPolicy(StrEnum):
 
 
 class Provenance(StrEnum):
-    """Where a resolved L3 setting came from."""
+    """Where a resolved L3 fact came from."""
 
-    SITE_CONFIG = "site_config"
-    METADATA = "metadata"
-    INSTRUMENT = "instrument"
-    DERIVED = "derived"
-    DEFAULT = "default"
+    METADATA = "metadata"  # the store's attrs (set at L1 from network metadata)
+    INSTRUMENT = "instrument"  # implied by the instrument (integrated head)
+    DERIVED = "derived"  # calculated from other facts (zmd from heights)
+    DEFAULT = "default"  # network default: the fact is unknown
 
 
 # --------------------------------------------------------------------------
@@ -122,78 +133,17 @@ class SeriesSpec(BaseModel):
         return self.merge if self.merge is not None else self.average
 
 
-class MassmanSpec(BaseModel):
-    """Massman correction geometry.
-
-    Every field is optional: what isn't given is resolved from metadata, the
-    instrument, heights or defaults.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    zmd: float | None = None
-    north_separation: float | None = None
-    east_separation: float | None = None
-    comment: str | None = None
-
-    @model_validator(mode="after")
-    def check_values(self):
-        """Require zmd > 0 and both separations, non-negative, or neither."""
-        if self.zmd is not None and self.zmd <= 0:
-            raise ValueError(f"massman.zmd must be > 0, got {self.zmd}")
-        if (self.north_separation is None) != (self.east_separation is None):
-            raise ValueError("give north_separation and east_separation together")
-        for name in ("north_separation", "east_separation"):
-            value = getattr(self, name)
-            if value is not None and value < 0:
-                raise ValueError(f"massman.{name} must be >= 0, got {value}")
-        return self
-
-    @property
-    def has_separation(self) -> bool:
-        """True when the separations are given."""
-        return self.north_separation is not None
-
-
-class SoilSpec(BaseModel):
-    """Soil properties for the Fg heat-storage correction."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    bulk_density: float | None = None  # kg/m^3
-    organic_content: float | None = None  # mass fraction
-    comment: str | None = None
-
-    @field_validator("bulk_density")
-    @classmethod
-    def check_bulk_density(cls, v):
-        """PyFluxPro's clamp range, enforced rather than silently applied."""
-        if v is not None and not 100 <= v <= 2500:
-            raise ValueError(f"soil.bulk_density must be in [100, 2500], got {v}")
-        return v
-
-    @field_validator("organic_content")
-    @classmethod
-    def check_organic_content(cls, v):
-        """A mass fraction."""
-        if v is not None and not 0 <= v <= 1:
-            raise ValueError(f"soil.organic_content must be in [0, 1], got {v}")
-        return v
-
-
 class L3ConfigSchema(BaseModel):
-    """A site's L3 config file: deltas over the shared L3 defaults."""
+    """A site's L3 config file: processing choices over the shared defaults."""
 
     model_config = ConfigDict(extra="forbid")
 
     site: str
     flux_preference: FluxPreference | None = None
     correct_fg_for_storage: bool = True
-    massman: MassmanSpec = MassmanSpec()
-    soil: SoilSpec = SoilSpec()
     series: dict[str, SeriesSpec] = {}
 
-    @field_validator("massman", "soil", "series", mode="before")
+    @field_validator("series", mode="before")
     @classmethod
     def none_to_empty(cls, v):
         """A header-only section (`series:` with nothing under it) is empty."""
@@ -244,17 +194,21 @@ def load_l3_defaults(config_dir: Path | None = None) -> dict:
 
 
 @dataclass(frozen=True)
-class MassmanGeometry:
-    """Resolved Massman inputs for a site.
+class IrgaPeriod:
+    """One IRGA deployment and the flux-calculation facts that go with it.
 
     Separations are in PyFluxPro's EddyPro-convention form:
-    lateral = |(north, east)|, longitudinal = 0.
+    lateral = |(north, east)|, longitudinal = 0. start/end are as in the
+    instrument history (ISO strings, None open-ended).
     """
 
-    zmd: float
+    instrument: str
+    start: str | None
+    end: str | None
+    apply_wpl: bool
     lateral_separation: float
     longitudinal_separation: float
-    provenance: dict[str, Provenance]
+    separation_source: Provenance
 
 
 @dataclass(frozen=True)
@@ -263,7 +217,7 @@ class SoilProperties:
 
     bulk_density: float
     organic_content: float
-    provenance: Provenance
+    source: Provenance
 
 
 @dataclass(frozen=True)
@@ -273,26 +227,27 @@ class SiteL3Config:
     site_name: str
     flux_preference: FluxPreference
     calculate_fluxes: bool
-    massman: MassmanGeometry | None
-    # Every IRGA in the site's history -> whether WPL applies to fluxes
-    # calculated with it (False for closed-path IRGAs). Empty when no
-    # fluxes are calculated.
-    apply_wpl: dict[str, bool]
+    # Massman zmd and its source; None when no fluxes are calculated.
+    zmd: float | None
+    zmd_source: Provenance | None
+    # One entry per IRGA period; empty when no fluxes are calculated.
+    irga_periods: list[IrgaPeriod]
     correct_fg_for_storage: bool
     soil: SoilProperties
     series: dict[str, SeriesSpec]
 
     @property
     def defaulted(self) -> list[str]:
-        """Settings that fell back to network defaults (for flagging/reports)."""
+        """Facts that fell back to network defaults (for flagging/reports)."""
         out = []
-        if self.massman is not None:
-            out += [
-                f"massman.{k}"
-                for k, p in self.massman.provenance.items()
-                if p == Provenance.DEFAULT
-            ]
-        if self.correct_fg_for_storage and self.soil.provenance == Provenance.DEFAULT:
+        if self.zmd_source == Provenance.DEFAULT:
+            out.append("zmd")
+        out += [
+            f"separation ({p.instrument}, {p.start or '...'} to {p.end or '...'})"
+            for p in self.irga_periods
+            if p.separation_source == Provenance.DEFAULT
+        ]
+        if self.correct_fg_for_storage and self.soil.source == Provenance.DEFAULT:
             out.append("soil")
         return out
 
@@ -387,83 +342,81 @@ def _flux_height(heights: Mapping[str, float | None]) -> float | None:
     return None
 
 
-def _resolve_massman(
-    site: MassmanSpec,
-    metadata: MassmanSpec | None,
-    flux_height: float | None,
-    canopy_height: float | None,
-    irga_instruments: set[str],
-    defaults: dict,
-) -> MassmanGeometry:
-    metadata = metadata or MassmanSpec()
-    provenance: dict[str, Provenance] = {}
-
-    if site.zmd is not None:
-        zmd, provenance["zmd"] = site.zmd, Provenance.SITE_CONFIG
-    elif metadata.zmd is not None:
-        zmd, provenance["zmd"] = metadata.zmd, Provenance.METADATA
-    elif flux_height is None:
+def _resolve_zmd(
+    flux_height: float | None, canopy_height: float | None, defaults: dict
+) -> tuple[float, Provenance]:
+    if flux_height is None:
         raise ValueError("cannot resolve Massman zmd: no flux measurement height")
-    elif canopy_height is not None:
-        if canopy_height >= flux_height:
-            logger.warning(
-                f"canopy height ({canopy_height} m) is not below the flux "
-                f"measurement height ({flux_height} m): check the site metadata"
-            )
-        zmd = flux_height - defaults["displacement_fraction"] * canopy_height
-        provenance["zmd"] = Provenance.DERIVED
-    else:  # no canopy height: assume no displacement
-        zmd, provenance["zmd"] = flux_height, Provenance.DEFAULT
+    if canopy_height is None:  # assume no displacement
+        return flux_height, Provenance.DEFAULT
+    if canopy_height >= flux_height:
+        logger.warning(
+            f"canopy height ({canopy_height} m) is not below the flux "
+            f"measurement height ({flux_height} m): check the site metadata"
+        )
+    zmd = flux_height - defaults["displacement_fraction"] * canopy_height
+    return round(zmd, 6), Provenance.DERIVED
 
-    integrated = set(defaults["instrument_geometry"].get("integrated", []))
-    if site.has_separation:
-        north, east = site.north_separation, site.east_separation
-        provenance["separation"] = Provenance.SITE_CONFIG
-    elif metadata.has_separation:
-        north, east = metadata.north_separation, metadata.east_separation
-        provenance["separation"] = Provenance.METADATA
-    elif irga_instruments and irga_instruments <= integrated:
+
+def _resolve_irga_period(period: Mapping, defaults: dict) -> IrgaPeriod:
+    geometry = defaults["instrument_geometry"]
+    instrument = period["instrument"]
+    if all(period.get(k) is not None for k in SEPARATION_KEYS):
+        north, east = (float(period[k]) for k in SEPARATION_KEYS)
+        source = Provenance.METADATA
+    elif instrument in geometry.get("integrated", []):
         north = east = 0.0
-        provenance["separation"] = Provenance.INSTRUMENT
+        source = Provenance.INSTRUMENT
     else:
-        north = defaults["default_separation"]["north_separation"]
-        east = defaults["default_separation"]["east_separation"]
-        provenance["separation"] = Provenance.DEFAULT
-
-    return MassmanGeometry(
-        zmd=round(zmd, 6),
+        north, east = (defaults["default_separation"][k] for k in SEPARATION_KEYS)
+        source = Provenance.DEFAULT
+    return IrgaPeriod(
+        instrument=instrument,
+        start=period.get("start"),
+        end=period.get("end"),
+        apply_wpl=instrument not in geometry.get("closed_path", []),
         lateral_separation=math.hypot(north, east),
         longitudinal_separation=0.0,
-        provenance=provenance,
+        separation_source=source,
     )
+
+
+def _resolve_soil(attrs: Mapping, defaults: dict) -> SoilProperties:
+    values = {k: attrs.get(attr) for k, attr in SOIL_ATTRS.items()}
+    if all(v is not None for v in values.values()):
+        return SoilProperties(
+            bulk_density=float(values["bulk_density"]),
+            organic_content=float(values["organic_content"]),
+            source=Provenance.METADATA,
+        )
+    # Partly or wholly unknown: both from defaults, so the pair stays consistent.
+    return SoilProperties(**defaults["default_soil"], source=Provenance.DEFAULT)
 
 
 def resolve_l3_config(
     schema: L3ConfigSchema,
     *,
     heights: Mapping[str, float | None],
-    flux_system: str | None,
-    canopy_height: float | None,
-    irga_instruments: Iterable[str] = (),
-    metadata_geometry: MassmanSpec | None = None,
+    attrs: Mapping,
+    irga_history: Iterable[Mapping] = (),
     geometry_policy: GeometryPolicy = GeometryPolicy.ALLOW,
     defaults: dict | None = None,
 ) -> SiteL3Config:
-    """Merge a site's L3 deltas over the shared defaults and the store's facts.
+    """Merge a site's L3 choices over the shared defaults and the store's facts.
 
     Args:
         schema: the site's L3 config (load_l3_config).
         heights: every L2 data variable name -> its `height` attr (or None).
-        flux_system: the store's flux_system attr.
-        canopy_height: the store's canopy_height attr (m), if known.
-        irga_instruments: every IRGA the site has used (instrument history).
-        metadata_geometry: Massman geometry from the network's own metadata,
-            ranked below the site file and above everything else.
+        attrs: the store's global attrs (flux_system, canopy_height,
+            soil_bulk_density, soil_organic_content).
+        irga_history: the IRGA's instrument-history periods (attr form:
+            instrument, start, end, optional north/east_separation).
         geometry_policy: allow / flag / forbid default Massman geometry.
         defaults: the shared defaults (load_l3_defaults()), for tests.
     """
     defaults = defaults if defaults is not None else load_l3_defaults()
     site = schema.site
+    flux_system = attrs.get("flux_system")
 
     if schema.flux_preference is not None:
         preference = schema.flux_preference
@@ -476,78 +429,66 @@ def resolve_l3_config(
         )
 
     calculate = all(v in heights for v in FLUX_CALCULATION_INPUTS)
-    massman = None
-    apply_wpl: dict[str, bool] = {}
+    zmd = zmd_source = None
+    irga_periods: list[IrgaPeriod] = []
     if calculate:
-        geometry = defaults["instrument_geometry"]
-        unknown_irgas = sorted(set(irga_instruments) - set(geometry["irga"]))
-        if unknown_irgas:
+        periods = list(irga_history)
+        if not periods:
+            raise ValueError(f"{site}: no IRGA instrument history to calculate with")
+        unknown = sorted(
+            {p["instrument"] for p in periods}
+            - set(defaults["instrument_geometry"]["irga"])
+        )
+        if unknown:
             raise ValueError(
-                f"{site}: no L3 instrument geometry for IRGA(s) {unknown_irgas}; "
+                f"{site}: no L3 instrument geometry for IRGA(s) {unknown}; "
                 "add them to _l3_defaults.yml instrument_geometry"
             )
-        closed = set(geometry.get("closed_path", []))
-        apply_wpl = {irga: irga not in closed for irga in sorted(irga_instruments)}
-        massman = _resolve_massman(
-            schema.massman,
-            metadata_geometry,
-            _flux_height(heights),
-            canopy_height,
-            set(irga_instruments),
-            defaults,
+        zmd, zmd_source = _resolve_zmd(
+            _flux_height(heights), attrs.get("canopy_height"), defaults
         )
-        defaulted = [
-            k for k, p in massman.provenance.items() if p == Provenance.DEFAULT
-        ]
-        if defaulted:
-            msg = f"{site}: Massman {', '.join(defaulted)} from network defaults"
-            if geometry_policy == GeometryPolicy.FORBID:
-                raise ValueError(f"{msg}, which geometry_policy=forbid disallows")
-            if geometry_policy == GeometryPolicy.FLAG:
-                logger.warning(msg)
+        irga_periods = [_resolve_irga_period(p, defaults) for p in periods]
 
-    soil_defaults = defaults["default_soil"]
-    given = (
-        schema.soil.bulk_density is not None or schema.soil.organic_content is not None
-    )
-    soil = SoilProperties(
-        bulk_density=schema.soil.bulk_density or soil_defaults["bulk_density"],
-        organic_content=(
-            schema.soil.organic_content
-            if schema.soil.organic_content is not None
-            else soil_defaults["organic_content"]
-        ),
-        provenance=Provenance.SITE_CONFIG if given else Provenance.DEFAULT,
-    )
+    soil = _resolve_soil(attrs, defaults)
 
     series = default_series(heights, _flux_height(heights), defaults["merge_order"])
     known = set(heights) | {k for k, src in L3_CALCULATED.items() if src in heights}
-    unknown = {
+    unknown_sources = {
         f"{target}: {src}"
         for target, spec in schema.series.items()
         for src in spec.sources
         if src not in known
     }
-    if unknown:
+    if unknown_sources:
         raise ValueError(
-            f"{site}: L3 series sources not in the L2 store: {sorted(unknown)}"
+            f"{site}: L3 series sources not in the L2 store: {sorted(unknown_sources)}"
         )
     series.update(schema.series)
 
-    return SiteL3Config(
+    config = SiteL3Config(
         site_name=site,
         flux_preference=preference,
         calculate_fluxes=calculate,
-        massman=massman,
-        apply_wpl=apply_wpl,
+        zmd=zmd,
+        zmd_source=zmd_source,
+        irga_periods=irga_periods,
         correct_fg_for_storage=schema.correct_fg_for_storage,
         soil=soil,
         series=series,
     )
 
+    geometry_defaulted = [d for d in config.defaulted if d != "soil"]
+    if geometry_defaulted:
+        msg = f"{site}: Massman {'; '.join(geometry_defaulted)} from network defaults"
+        if geometry_policy == GeometryPolicy.FORBID:
+            raise ValueError(f"{msg}, which geometry_policy=forbid disallows")
+        if geometry_policy == GeometryPolicy.FLAG:
+            logger.warning(msg)
+    return config
 
-def irga_instruments_from_dataset(ds: xr.Dataset) -> set[str]:
-    """Every IRGA in the instrument history of the store's CO2 covariance/flux.
+
+def irga_history_from_dataset(ds: xr.Dataset) -> list[dict]:
+    """The IRGA periods of the store's CO2 covariance (or flux) history.
 
     A single-instrument history (role None, e.g. an IRGASON) is its own IRGA.
     """
@@ -556,8 +497,8 @@ def irga_instruments_from_dataset(ds: xr.Dataset) -> set[str]:
             continue
         for role in ds[name].attrs.get("instrument_history") or []:
             if role.get("role") in ("irga", None):
-                return {p["instrument"] for p in role.get("periods", [])}
-    return set()
+                return list(role.get("periods", []))
+    return []
 
 
 def resolve_l3_config_from_dataset(
@@ -572,8 +513,7 @@ def resolve_l3_config_from_dataset(
     return resolve_l3_config(
         schema,
         heights=heights,
-        flux_system=ds.attrs.get("flux_system"),
-        canopy_height=ds.attrs.get("canopy_height"),
-        irga_instruments=irga_instruments_from_dataset(ds),
+        attrs=ds.attrs,
+        irga_history=irga_history_from_dataset(ds),
         **kwargs,
     )

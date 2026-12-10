@@ -12,7 +12,6 @@ from fluxcore.services.metadata.l3_config_schema import (
     FluxPreference,
     GeometryPolicy,
     L3ConfigSchema,
-    MassmanSpec,
     Provenance,
     load_l3_config,
     resolve_l3_config,
@@ -68,12 +67,21 @@ CALPERUM_DEPARTURES = {
 }
 
 
-def _resolve(schema=None, heights=CALPERUM, **kwargs):
-    kwargs.setdefault("flux_system", "TERNFLUX")
-    kwargs.setdefault("canopy_height", 3.0)
-    kwargs.setdefault("irga_instruments", {"LI-COR LI-7500RS"})
+CALPERUM_ATTRS = {"flux_system": "TERNFLUX", "canopy_height": 3.0}
+SOIL_ATTRS = {"soil_bulk_density": 1400, "soil_organic_content": 0.02}
+
+
+def _irga(instrument="LI-COR LI-7500RS", start=None, end=None, **separation):
+    return {"instrument": instrument, "start": start, "end": end, **separation}
+
+
+def _resolve(schema=None, heights=CALPERUM, attrs=None, irga_history=None, **kw):
     return resolve_l3_config(
-        schema or L3ConfigSchema(site="Calperum"), heights=heights, **kwargs
+        schema or L3ConfigSchema(site="Calperum"),
+        heights=heights,
+        attrs={**CALPERUM_ATTRS, **(attrs or {})},
+        irga_history=irga_history if irga_history is not None else [_irga()],
+        **kw,
     )
 
 
@@ -114,9 +122,10 @@ class L3StructureTestCase(unittest.TestCase):
         with self.assertRaises(ValidationError):
             L3ConfigSchema(site="X", series={"Fco2": {"merge": ["Fco2"]}})
 
-    def test_separations_together(self):
-        with self.assertRaises(ValidationError):
-            MassmanSpec(north_separation=0.1)
+    def test_site_facts_not_configurable(self):
+        for key in ("massman", "soil"):
+            with self.assertRaises(ValidationError):
+                L3ConfigSchema(site="X", **{key: {}})
 
     def test_unknown_key_rejected(self):
         with self.assertRaises(ValidationError):
@@ -130,10 +139,15 @@ class L3ResolutionTestCase(unittest.TestCase):
         self.assertEqual(got, {**CALPERUM_PFP_SERIES, **CALPERUM_DEPARTURES})
         self.assertEqual(cfg.flux_preference, FluxPreference.CALCULATED)
         self.assertTrue(cfg.calculate_fluxes)
-        self.assertAlmostEqual(cfg.massman.zmd, 18.02)
-        self.assertAlmostEqual(cfg.massman.lateral_separation, (0.1**2 * 2) ** 0.5)
-        self.assertEqual(cfg.massman.provenance["zmd"], Provenance.DERIVED)
-        self.assertEqual(cfg.defaulted, ["massman.separation", "soil"])
+        self.assertAlmostEqual(cfg.zmd, 18.02)
+        self.assertEqual(cfg.zmd_source, Provenance.DERIVED)
+        (period,) = cfg.irga_periods
+        self.assertAlmostEqual(period.lateral_separation, (0.1**2 * 2) ** 0.5)
+        self.assertEqual(period.separation_source, Provenance.DEFAULT)
+        self.assertTrue(period.apply_wpl)
+        self.assertEqual(
+            cfg.defaulted, ["separation (LI-COR LI-7500RS, ... to ...)", "soil"]
+        )
 
     def test_site_series_replaces_default(self):
         schema = L3ConfigSchema(
@@ -150,21 +164,27 @@ class L3ResolutionTestCase(unittest.TestCase):
 
     def test_flux_preference_from_flux_system(self):
         self.assertEqual(
-            _resolve(flux_system="EASYFLUX").flux_preference, FluxPreference.INGESTED
+            _resolve(attrs={"flux_system": "EASYFLUX"}).flux_preference,
+            FluxPreference.INGESTED,
         )
         with self.assertRaises(ValueError):
-            _resolve(flux_system="LEGACY")
+            _resolve(attrs={"flux_system": "LEGACY"})
         schema = L3ConfigSchema(site="Calperum", flux_preference="ingested")
         self.assertEqual(
-            _resolve(schema, flux_system="LEGACY").flux_preference,
+            _resolve(schema, attrs={"flux_system": "LEGACY"}).flux_preference,
             FluxPreference.INGESTED,
         )
 
     def test_no_covariances_no_calculation_no_geometry(self):
         heights = {k: v for k, v in CALPERUM.items() if k != "UxC"}
-        cfg = _resolve(heights=heights, geometry_policy=GeometryPolicy.FORBID)
+        cfg = _resolve(
+            heights=heights,
+            irga_history=[_irga("Acme Gas Sniffer")],
+            geometry_policy=GeometryPolicy.FORBID,
+        )
         self.assertFalse(cfg.calculate_fluxes)
-        self.assertIsNone(cfg.massman)
+        self.assertIsNone(cfg.zmd)
+        self.assertEqual(cfg.irga_periods, [])
 
     def test_geometry_policy(self):
         _resolve(geometry_policy=GeometryPolicy.ALLOW)
@@ -174,54 +194,70 @@ class L3ResolutionTestCase(unittest.TestCase):
             _resolve(geometry_policy=GeometryPolicy.FLAG)
         with self.assertRaises(ValueError):
             _resolve(geometry_policy=GeometryPolicy.FORBID)
+        # Soil defaults alone never trip the geometry policy.
+        _resolve(
+            irga_history=[_irga(north_separation=0.1, east_separation=0.0)],
+            geometry_policy=GeometryPolicy.FORBID,
+        )
+
+    def test_separation_from_history_per_period(self):
+        cfg = _resolve(
+            irga_history=[
+                _irga("LI-COR LI-7500A", end="2020-01-01T00:00:00"),
+                _irga(
+                    start="2020-01-01T00:30:00",
+                    north_separation=0.0,
+                    east_separation=0.2,
+                ),
+            ]
+        )
+        old, new = cfg.irga_periods
+        self.assertEqual(old.separation_source, Provenance.DEFAULT)
+        self.assertEqual(new.separation_source, Provenance.METADATA)
+        self.assertAlmostEqual(new.lateral_separation, 0.2)
+        self.assertEqual(
+            cfg.defaulted,
+            ["separation (LI-COR LI-7500A, ... to 2020-01-01T00:00:00)", "soil"],
+        )
 
     def test_integrated_instrument_has_zero_separation(self):
         cfg = _resolve(
-            irga_instruments={"Campbell Scientific IRGASON"},
+            irga_history=[_irga("Campbell Scientific IRGASON")],
             geometry_policy=GeometryPolicy.FORBID,
         )
-        self.assertEqual(cfg.massman.lateral_separation, 0.0)
-        self.assertEqual(cfg.massman.provenance["separation"], Provenance.INSTRUMENT)
-
-    def test_geometry_precedence(self):
-        metadata = MassmanSpec(north_separation=0.2, east_separation=0.0, zmd=17.0)
-        cfg = _resolve(metadata_geometry=metadata)
-        self.assertAlmostEqual(cfg.massman.lateral_separation, 0.2)
-        self.assertEqual(cfg.massman.zmd, 17.0)
-        self.assertEqual(cfg.massman.provenance["separation"], Provenance.METADATA)
-        site = L3ConfigSchema(
-            site="Calperum", massman={"north_separation": 0.0, "east_separation": 0.3}
-        )
-        cfg = _resolve(site, metadata_geometry=metadata)
-        self.assertAlmostEqual(cfg.massman.lateral_separation, 0.3)
-        self.assertEqual(cfg.massman.provenance["separation"], Provenance.SITE_CONFIG)
-        self.assertEqual(cfg.massman.provenance["zmd"], Provenance.METADATA)
+        (period,) = cfg.irga_periods
+        self.assertEqual(period.lateral_separation, 0.0)
+        self.assertEqual(period.separation_source, Provenance.INSTRUMENT)
 
     def test_wpl_off_for_closed_path_irgas(self):
-        cfg = _resolve(irga_instruments={"Campbell Scientific EC155"})
-        self.assertEqual(cfg.apply_wpl, {"Campbell Scientific EC155": False})
-        cfg = _resolve(irga_instruments={"LI-COR LI-7500A", "LI-COR LI-7500RS"})
-        self.assertEqual(set(cfg.apply_wpl.values()), {True})
+        cfg = _resolve(irga_history=[_irga("Campbell Scientific EC155")])
+        self.assertFalse(cfg.irga_periods[0].apply_wpl)
 
     def test_unknown_irga_raises_when_calculating(self):
         with self.assertRaises(ValueError):
-            _resolve(irga_instruments={"Acme Gas Sniffer"})
-        heights = {k: v for k, v in CALPERUM.items() if k != "UxC"}
-        cfg = _resolve(heights=heights, irga_instruments={"Acme Gas Sniffer"})
-        self.assertEqual(cfg.apply_wpl, {})
+            _resolve(irga_history=[_irga("Acme Gas Sniffer")])
+        with self.assertRaises(ValueError):
+            _resolve(irga_history=[])
 
     def test_no_canopy_height_defaults_zmd(self):
-        cfg = _resolve(canopy_height=None)
-        self.assertEqual(cfg.massman.zmd, 20.0)
-        self.assertIn("massman.zmd", cfg.defaulted)
+        cfg = _resolve(attrs={"canopy_height": None})
+        self.assertEqual((cfg.zmd, cfg.zmd_source), (20.0, Provenance.DEFAULT))
+        self.assertIn("zmd", cfg.defaulted)
 
-    def test_site_soil_properties(self):
-        schema = L3ConfigSchema(site="Calperum", soil={"bulk_density": 1400})
-        cfg = _resolve(schema)
+    def test_soil_from_store_attrs(self):
+        cfg = _resolve(attrs=SOIL_ATTRS)
         self.assertEqual(
-            (cfg.soil.bulk_density, cfg.soil.organic_content), (1400, 0.01)
+            (cfg.soil.bulk_density, cfg.soil.organic_content), (1400, 0.02)
         )
-        self.assertEqual(cfg.soil.provenance, Provenance.SITE_CONFIG)
+        self.assertEqual(cfg.soil.source, Provenance.METADATA)
+        self.assertNotIn("soil", cfg.defaulted)
+
+    def test_partial_soil_attrs_default_both(self):
+        cfg = _resolve(attrs={"soil_bulk_density": 1400})
+        self.assertEqual(
+            (cfg.soil.bulk_density, cfg.soil.organic_content), (1600, 0.01)
+        )
+        self.assertEqual(cfg.soil.source, Provenance.DEFAULT)
 
 
 if __name__ == "__main__":

@@ -1,9 +1,14 @@
 # Template for a site's L3 config (DRAFT; schema: services/metadata/l3_config_schema.py).
 #
 # Copy to {site_name}.yml in the caller's L3 config directory (TERN:
-# site_configs/operational/L3/). A site with no file gets the defaults in full
-# (configs/l3/_l3_defaults.yml plus what the L2 store itself says). Give only
-# what differs. Every section is optional.
+# site_configs/operational/L3/). A site with no file gets the defaults in full.
+# Give only what differs. Every key but `site` is optional.
+#
+# This file holds processing CHOICES only. Site and installation FACTS (canopy
+# height, measurement heights, sonic-to-IRGA separations, soil bulk density and
+# organic content) are not set here: they come from the L2 store's attrs, set at
+# L1 from the network's metadata, with network defaults (configs/l3/
+# _l3_defaults.yml) standing in where they're unknown.
 
 site: Example
 
@@ -15,22 +20,6 @@ flux_preference: calculated
 
 # Correct Fg for heat storage in the soil above the plates (default true).
 correct_fg_for_storage: true
-
-# Massman geometry. zmd defaults to flux height - 0.66 * canopy height. The
-# separations (m, IRGA relative to sonic, EddyPro convention) default to zero
-# for integrated instruments (IRGASON), else to the network's metadata if the
-# caller supplies it, else to a network default, which the caller's
-# geometry_policy may flag or forbid. Give both separations or neither.
-massman:
-  zmd: 18.0
-  north_separation: 0.12
-  east_separation: 0.05
-  comment: measured on the 2025-03 site visit
-
-# Soil properties for the Fg storage correction (defaults 1600 kg/m^3, 0.01).
-soil:
-  bulk_density: 1450
-  organic_content: 0.02
 
 # Series that differ from the default rules. Each is either merge (first
 # available source wins, in order) or average (mean of the available sources).
