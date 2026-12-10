@@ -118,6 +118,12 @@ class L3StructureTestCase(unittest.TestCase):
                 L3ConfigSchema(site="X", series={q: {"merge": [f"{q}_a"]}})
         L3ConfigSchema(site="X", series={"Ts_0.1m": {"average": ["Ts_0.1ma"]}})
 
+    def test_drop_ingested_names_fluxes_only(self):
+        self.assertEqual(L3ConfigSchema(site="X").drop_ingested, [])
+        self.assertEqual(L3ConfigSchema(site="X", drop_ingested=None).drop_ingested, [])
+        with self.assertRaises(ValidationError):
+            L3ConfigSchema(site="X", drop_ingested=["Ta"])
+
     def test_soil_array_structure(self):
         good = {"Fg": "Fg_0.08ma", "Ts": ["Ts_0.04ma"], "Sws": ["Sws_0.05mb"]}
         L3ConfigSchema(site="X", soil_arrays={"a": good})

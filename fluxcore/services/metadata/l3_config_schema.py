@@ -4,8 +4,10 @@
 L3 is a lightweight backstop in the PyFluxPro mould. It calculates fluxes
 from the L2 covariances where those exist. Each final flux is then picked
 from the calculated or the ingested series by `flux_preference`, and the other
-series fills the gaps. L3 also merges and averages the met series, and builds
-Fg, Ts and Sws from the site's soil arrays, correcting Fg for heat storage.
+series fills the gaps. An ingested flux listed in `drop_ingested` is never
+used, not even to fill gaps (e.g. a logger flux without the WPL correction).
+L3 also merges and averages the met series, and builds Fg, Ts and Sws from the
+site's soil arrays, correcting Fg for heat storage.
 
 Soil arrays have no default. Each names one heat flux plate and the Ts and Sws
 sensors that go with it (each an ordered list: the first reporting sensor
@@ -185,6 +187,8 @@ class L3ConfigSchema(BaseModel):
 
     site: str
     flux_preference: FluxPreference | None = None
+    # Ingested (logger) fluxes L3 never uses, as preferred or as gap fill.
+    drop_ingested: list[str] = []
     correct_fg_for_storage: bool = True
     soil_arrays: dict[str, SoilArray] = {}
     series: dict[str, SeriesSpec] = {}
@@ -194,6 +198,23 @@ class L3ConfigSchema(BaseModel):
     def none_to_empty(cls, v):
         """A header-only section (`series:` with nothing under it) is empty."""
         return {} if v is None else v
+
+    @field_validator("drop_ingested", mode="before")
+    @classmethod
+    def none_to_empty_list(cls, v):
+        """`drop_ingested:` with nothing under it is empty."""
+        return [] if v is None else v
+
+    @field_validator("drop_ingested")
+    @classmethod
+    def check_drop_ingested(cls, v):
+        """Only final fluxes can be dropped."""
+        bad = sorted(set(v) - set(FLUX_QUANTITIES))
+        if bad:
+            raise ValueError(
+                f"drop_ingested may only name {list(FLUX_QUANTITIES)}, not {bad}"
+            )
+        return sorted(set(v), key=FLUX_QUANTITIES.index)
 
     @field_validator("series")
     @classmethod
@@ -287,6 +308,8 @@ class SiteL3Config:
 
     site_name: str
     flux_preference: FluxPreference
+    # Ingested fluxes never used (see L3ConfigSchema.drop_ingested).
+    drop_ingested: tuple[str, ...]
     calculate_fluxes: bool
     # Massman zmd and its source; None when no fluxes are calculated.
     zmd: float | None
@@ -545,6 +568,7 @@ def resolve_l3_config(
     config = SiteL3Config(
         site_name=site,
         flux_preference=preference,
+        drop_ingested=tuple(schema.drop_ingested),
         calculate_fluxes=calculate,
         zmd=zmd,
         zmd_source=zmd_source,

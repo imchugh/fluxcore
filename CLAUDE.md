@@ -7,7 +7,8 @@
 pipeline (`imchugh/TERN-EP_flux_data_pipeline`), which now depends on it via
 an editable install. It turns raw logger files into per-site, per-level Zarr
 stores: L1 = homogenisation, L2 = QC (a PyFluxPro port), L3 = flux
-calculation (future). NetCDF is an export format only.
+calculation, merges and the Fg storage correction (a lightweight PyFluxPro
+port, built 2026-12-10). NetCDF is an export format only.
 
 **Hard rule: fluxcore knows nothing about any particular network.** No
 directory-layout templating, no metadata services, no site names resolved
@@ -31,7 +32,7 @@ contract need; fluxcore reads only its own packaged configs, from
 
 `fluxcore/__init__.py` re-exports the supported surface (see its `__all__`):
 the level builders (`build_L1_zarr`, `build_L1_nc`, `build_L2_zarr`,
-`build_L2_nc` modules; `build_dataset_from_context`,
+`build_L2_nc`, `build_L3_zarr` modules; `build_dataset_from_context`,
 `build_dataframe_from_context`), the file-in entry points (`run_L1`,
 `run_L2`), the contract objects, config assembly
 (`build_runtime_config[_from_file]`, `build_site_metadata_from_file`,
@@ -87,8 +88,9 @@ or to break an import cycle.
 - **Function 1 — live objects in** (what adapters use): `build_dataset_from_context(ctx)`,
   `build_L1_zarr.build/update(ctx, output_dir, global_attrs=None)`,
   `build_L1_nc.build_from_zarr(...)`, `build_L2_zarr.build/update(qc_config, output_dir, l1_dir)`,
-  `build_L2_nc.build_from_zarr(...)`. Contract objects: `SiteContext`
-  (`SiteRuntimeConfig` + `SiteMetadata`), `SiteQCConfig`, `VariableSpec`,
+  `build_L2_nc.build_from_zarr(...)`, `build_L3_zarr.build(l3_config, output_dir, l2_dir,
+  geometry_policy)`. Contract objects: `SiteContext`
+  (`SiteRuntimeConfig` + `SiteMetadata`), `SiteQCConfig`, `L3ConfigSchema`, `VariableSpec`,
   `FileGroup`, `CanonicalQuantityMetadata` — all in `fluxcore/services/metadata/`.
 - **Function 2 — file in** (`orchestration/run_from_file.py`, built 2026-11-23):
   `run_L1(control_file, ...)`, `run_L2(control_file, ...)`, PyFluxPro-style
@@ -118,8 +120,8 @@ or to break an import cycle.
 | `fluxcore/services/metadata/file_group_builder.py` | Builds `FileGroup` objects (master path, format, backup and patch files) for all file groups in a site config. Use `build_file_groups(runtime_cfg)` when the target file group is not known in advance. Reads the site's raw-data directory off `runtime_cfg.input_data_path` (adapter-populated); raises if unset — this function makes no `infrastructure.paths`/TERN calls itself. Patch files come from `runtime_cfg.input_patch_path` (optional; unset or missing = none). Naming follows LoggerNet's append-only scheme, matched exactly on the master's full name: `<name>.backup`, `<name>.1.backup`, ... (higher = newer; never renumbered), and likewise `<name>.patch`, `<name>.1.patch` (`file_io.get_numbered_files`). **Overlap precedence** (`FileGroup.all_files`, applied in `dataframe_builder`): master, then backups newest→oldest, then patches newest→oldest; each file contributes only timestamps no higher-precedence file covers, whole record from the winner (no per-column merge). Patches are gap-fill records kept outside the raw directory so raw files are never edited. **Implausible timestamps:** as each file is read, `dataframe_builder` drops (WARNING) records stamped more than a year before `SiteMetadata.date_commissioned` or more than a day in the future (`plausible_record_window`); these come from a wrong logger clock (e.g. reset to its epoch after a power loss). The year's margin keeps install/test-period records that predate the recorded commissioning date. Re-timing such records is a raw-data fix (a patch), not a core one. |
 | `fluxcore/services/metadata/site_config_schema.py` | Pydantic schema models and structural validation for site YAML configs. Entry point: `validate_L1_config_structure(file)`. |
 | `fluxcore/services/metadata/variable_name_parser.py` | Parses canonical variable names into components: `parse_variable_name(name) -> ParsedVariableName` (defined here). |
-| `fluxcore/services/data/unit_conversions.py` | Raw-units → canonical-units conversion registry (`@register_conversion`, `get_unit_conversion`), keyed by canonical quantity; used at L1 by `dataframe_builder`. |
-| `fluxcore/services/data/calculations.py` | Physical calculation registry (`@register_calculation`, `get_calculation`): derived quantities and atmospheric physics (AH↔RH, `es`, `e`, VPD, molar density, dew point, CO2 mole fraction) plus unregistered helpers such as `standard_pressure_kpa`. Also holds the L3 flux physics, ported from PyFluxPro and not yet called by any orchestration: humidity/density/heat-capacity terms, `Ta` from sonic `Tv`, `rotate_2d`, `massman_correction` (instrument geometry and averaging period are arguments), fluxes from covariances (`ustar`, `Fm`, `Fh` via `Fhv`, `Fe`), WPL (`wpl_correct_Fe`/`wpl_correct_Fco2`), `L`, `ET`, `Fa`, and single-point `Sco2` and soil heat storage. Registered under a canonical quantity where the output is one. Saturation vapour pressure is Buck (1996) throughout, not PyFluxPro's Tetens. |
+| `fluxcore/services/data/unit_conversions.py` | Raw-units → canonical-units conversion registry (`@register_conversion`, `get_unit_conversion`), keyed by canonical quantity; used at L1 by `dataframe_builder`. A few raw units need other quantities too (`AUXILIARY_QUANTITIES`: a closed-path IRGA's mixing-ratio covariances, `m.umol/mol/s` / `m.mmol/mol/s`, need the dry-air density `Rhod`, the site's one `Rhod` variable, e.g. EasyFlux's logged `rho_d`); `dataframe_builder._apply_auxiliary_conversions` converts those raw columns after the file groups are joined and before stitching. Scaled by dry-air molar density, a mixing-ratio covariance is the flux itself, standing in for the density covariance (L3 applies no WPL to a closed-path IRGA). |
+| `fluxcore/services/data/calculations.py` | Physical calculation registry (`@register_calculation`, `get_calculation`): derived quantities and atmospheric physics (AH↔RH, `es`, `e`, VPD, molar density, dew point, CO2 mole fraction) plus unregistered helpers such as `standard_pressure_kpa`. Also holds the L3 flux physics, ported from PyFluxPro and called by `l3_pipeline`: humidity/density/heat-capacity terms, `Ta` from sonic `Tv`, `rotate_2d`, `massman_correction` (instrument geometry and averaging period are arguments), fluxes from covariances (`ustar`, `Fm`, `Fh` via `Fhv`, `Fe`), WPL (`wpl_correct_Fe`/`wpl_correct_Fco2`), `L`, `ET`, `Fa`, and single-point `Sco2` and soil heat storage. Registered under a canonical quantity where the output is one. Saturation vapour pressure is Buck (1996) throughout, not PyFluxPro's Tetens. |
 | `fluxcore/services/data/raw_data_loader.py` | Loads TOA5 and EddyPro files (`load_raw_data`, `load_raw_data_since`, `load_raw_header`, `get_data_loader`), keyed by `FileFormat`. A site config's `file_formats:` values are *logger* types (`LoggerType`: CSI, LICOR), not formats — `enums.DEFAULT_FILE_FORMAT` maps logger → format and is the only place that assumption lives (CSI loggers also write TOB1/TOB3, which fluxcore does not parse; TERN converts TOB3 to TOA5 upstream). |
 | `fluxcore/orchestration/dataframe_builder.py` | ETL: loads raw data → converts units → merges instrument periods → renames to canonical names. Entry point: `build_dataframe_from_context(ctx, quantities=None, start_date=None)`. Low-level: `build_dataframe(file_groups, specs_by_alias, quantities=None, ...)` for callers that already hold those objects. |
 | `fluxcore/orchestration/dataset_builder.py` | High-level API: `build_dataset_from_context(ctx, ...)`. Orchestrates dataframe build → derived quantities (`derive_missing_humidity`, `derive_co2_mole_fraction`, `Fn`, `day_night`) → xarray Dataset with variable and global metadata. The raw-data → dataframe step is `dataframe_builder.build_dataframe_and_specs` (shared with `build_dataframe_from_context`); `DatasetBuildIntermediate` lives in `derived_quantities`. |
@@ -132,6 +134,10 @@ or to break an import cycle.
 | `fluxcore/services/data/qc_service.py` | The L2 checks themselves: small pure functions returning a boolean "bad" mask, called directly by `qc_pipeline.apply_qc`. `mad_filter` is directly callable on pandas Series; its defaults (`MAD_*` constants) are also `MADFilterSpec`'s. |
 | `fluxcore/orchestration/qc_pipeline.py` | `apply_qc(ds, qc_config)`: runs the resolved config over an xarray Dataset in dependency order, masks flagged values to NaN and writes `{var}_QCFlag` with PyFluxPro's codes. Knows nothing about defaults. |
 | `fluxcore/orchestration/build_L2_zarr.py` / `build_L2_nc.py` | `build(qc_config, output_dir, l1_dir)` / `update(qc_config, output_dir, l1_dir)` (store names from `qc_config.site_name`) and `build_from_zarr(site_name, zarr_dir, output_dir, ...)`. L2 Zarr store (one per site, built from the L1 store — never from raw data or its own output) and its annual NetCDF export. `build()` is a full rebuild — also stamps the store with a hash of the site's assembled QC config (site overrides + shared defaults). `update()` appends new records only, via the same `orchestration.incremental_zarr.incremental_update` envelope `build_L1_zarr.update()` uses; a config-hash mismatch forces a full rebuild instead of appending under stale rules. TERN runs `build()` nightly, right after its L1 rebuild so it reads freshly reconciled L1; `update()` is not scheduled there (L1 runs every 30 min only to keep a dashboard current; L2 has no such consumer). `build_L2_nc` is export-only and deliberately not scheduled (no L2 NetCDF use case; see "NetCDF export"). |
+
+| `fluxcore/services/metadata/l3_config_schema.py` | The L3 site config (`L3ConfigSchema`: `flux_preference`, `drop_ingested`, `soil_arrays`, `series`, `correct_fg_for_storage`; choices only) over `configs/l3/_l3_defaults.yml`, and `resolve_l3_config[_from_dataset]` → `SiteL3Config`, which reads the site FACTS (heights, canopy height, IRGA periods and separations, soil properties) from the L2 store's attrs, with network defaults and per-value provenance where absent. |
+| `fluxcore/orchestration/l3_pipeline.py` | `apply_l3(ds, config, defaults)`: the L3 transform (see "L3 stage" below). |
+| `fluxcore/orchestration/build_L3_zarr.py` | `build(l3_config, output_dir, l2_dir, geometry_policy)`: `{site}_L2.zarr` → `{site}_L3.zarr`, full rebuild only (no `update()` yet; no L3 NetCDF). |
 
 ## NetCDF export
 
@@ -161,6 +167,23 @@ site L2 file  +  configs/qc/_dependency_defaults.yml  +  configs/qc/_range_defau
 - **`mad_filter`** is a port of PyFluxPro's two-stage despike. It is not idempotent, so it must only ever run on L1 data — which `build()`/`update()` guarantee. Its first and last input records are untestable and pass (a deliberate departure from PyFluxPro); `update()` therefore holds the newest L1 record back at any site with a MAD configured, so the L2 store lags L1 by one record there.
 - **Hybrid L3.** PyFluxPro does L3 (flux calculation): it recomputes provisional TERNFLUX logger fluxes from L2 covariances, and for finalised fluxes (EasyFlux/SmartFlux, later EddyPro) only fills points that are missing. So L2 fluxes carry no SONIC/IRGA dependency (those protect the covariances and concentrations), and a flux masked by `flag_check` becomes an L3 fill candidate.
 - **Not implemented:** DiurnalCheck (needs climatology state). ExcludeHours was deliberately dropped.
+
+### L3 stage
+
+`build_L3_zarr` reads a site's L2 Zarr store, resolves the site's L3 config against the store's own facts, and writes `{site}_L3.zarr` (the L2 variables plus L3's outputs, each with a `{var}_QCFlag`). `apply_l3` runs PyFluxPro's l3qc order as a fixed sequence of calculations; merges (`series`, defaults from `merge_order`) run on demand the first time anything needs their target, so a merge can use a calculated series (Ta ← `Ta_SONIC_Av`) without any stated order:
+
+1. `Ta_SONIC_Av` from `Tv_SONIC_Av` and the merged AH (PyFluxPro's TaFromTv).
+2. Fluxes from the covariances, per (sonic, IRGA period): `rotate_2d`, `massman_correction` (zmd, separations and instrument path dimensions from the resolved config and the defaults' `instrument_geometry`; averaging period = the store's time step), ustar, Fm, Fh from Fhv, Fe, Fco2, WPL only for open-path IRGAs. Uses the merged Ta and AH.
+3. Each final flux (Fco2, Fe, Fh, Fm, ustar) = the calculated and the L2 (ingested) series merged in `flux_preference` order. A flux in `drop_ingested` never takes the ingested series, not even as gap fill (e.g. a logger flux without WPL). The ingested values stay in the L2 store; the flag says which source each record took.
+4. Fg/Ts/Sws from the explicit `soil_arrays` (no default). Each plate is corrected for heat storage with its own depth (`height` attr) and sensors; the storage term is computed per Ts candidate from that sensor's own record, then the first available is used, so a fallback never makes a dTs/dt spike. Fg = mean of the arrays reporting; an array whose plate reports but whose Ts or Sws list has nothing reporting is dropped from the mean, never added uncorrected. Ts/Sws = means of the arrays' chosen sensors.
+5. Fa, ET, L from the final series.
+6. Every remaining configured `series`.
+7. Range check of every output against the L2 range defaults.
+
+- **Flag codes:** 0 good; 1 missing; 16 L3 range check (PyFluxPro's); fluxcore's own 25 = took a fallback (a merge's later source, the non-preferred flux, or a soil array's fallback sensor) and 26 = Fg with a soil array dropped. 25 is usable data (values kept).
+- **Provenance** in global attrs: `l3_flux_preference`, `l3_drop_ingested`, `l3_calculate_fluxes`, `l3_zmd`(+`_source`), `l3_irga_periods` (JSON: instrument, dates, WPL, separation and its source), `l3_soil_*`, and `l3_defaulted` (every fact that came from a network default). Merged series record `l3_merge`/`l3_average` (the sources); soil outputs `l3_soil_arrays`.
+- **Not written:** intermediates (rotated/corrected covariances, densities); the CO2 series is still L1's moist-air mole fraction merged as is (the L3 dry mole fraction is the next step of the agreed L1→L3 move).
+- **Checked 2026-12-10** on all 29 TERN stores: against EasyFlux's own fully corrected fluxes (MyallValeA/B, SilverPlains) r ≈ 1.000, slope 1.00–1.03; TERNFLUX logger fluxes (WPL'd, unrotated) are 0–10% lower, as expected. Not yet handled: closed-path systems that log mixing-ratio covariances (SnowGum's CPEC306), which need their own flux path.
 
 ## Variable Naming Conventions
 

@@ -19,6 +19,10 @@ site: Example
 # for a flux_system with no default (e.g. LEGACY).
 flux_preference: calculated
 
+# Ingested (logger) fluxes L3 never uses, not even to fill gaps in the
+# calculated ones: e.g. a logger flux without the WPL correction (default none).
+drop_ingested: [Fco2, Fe]
+
 # Correct Fg for heat storage in the soil above the plates (default true).
 correct_fg_for_storage: true
 

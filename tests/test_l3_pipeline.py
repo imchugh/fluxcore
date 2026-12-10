@@ -1,0 +1,224 @@
+"""Tests for orchestration/l3_pipeline.py, on a small synthetic L2 Dataset."""
+
+import unittest
+
+import numpy as np
+import pandas as pd
+import xarray as xr
+
+from fluxcore.orchestration import l3_pipeline
+from fluxcore.orchestration.l3_pipeline import L3_FLAG_CODES
+from fluxcore.services.data import calculations as calc
+from fluxcore.services.metadata.l3_config_schema import (
+    FLUX_CALCULATION_INPUTS,
+    L3ConfigSchema,
+    load_l3_defaults,
+    resolve_l3_config_from_dataset,
+)
+
+N = 8
+FALLBACK = L3_FLAG_CODES["fallback"]
+MISSING = L3_FLAG_CODES["missing"]
+DROPPED = L3_FLAG_CODES["soil_array_dropped"]
+
+
+def _history(instrument, role=None):
+    return [
+        {
+            "role": role,
+            "periods": [{"instrument": instrument, "start": None, "end": None}],
+        }
+    ]
+
+
+def _l2(**overrides) -> xr.Dataset:
+    """A TERNFLUX-like L2 store: 8 half-hours of steady daytime turbulence."""
+    rng = np.random.default_rng(0)
+    base = {
+        "Ux_SONIC_Av": 3.0, "Uy_SONIC_Av": 1.0, "Uz_SONIC_Av": 0.1,
+        "Ux_SONIC_Sd": 1.0, "Uy_SONIC_Sd": 0.9, "Uz_SONIC_Sd": 0.4,
+        "UxUy": 0.05, "UxUz": -0.12, "UyUz": -0.04,
+        "UxT": -0.05, "UyT": -0.02, "UzT": 0.15,
+        "UxA": -0.002, "UyA": -0.001, "UzA": 0.06,
+        "UxC": 0.01, "UyC": 0.005, "UzC": -1.0,
+        "Tv_SONIC_Av": 26.0, "ps": 100.0,
+        "AH_IRGA_Av": 10.0, "CO2c_IRGA_Av": 720.0, "CO2_IRGA_Av": 400.0,
+        "Ta_2m": 25.0,
+        "Fco2": -9.0, "Fe": 150.0, "Fh": 180.0, "Fm": 0.15, "ustar": 0.35,
+        "Fn": 400.0,
+        "Fg_0.08ma": 50.0, "Fg_0.08mb": 40.0,
+        "Ts_0.04ma": 20.0, "Ts_0.04mb": 25.0,
+        "Sws_0.05ma": 0.2, "Sws_0.05mb": 0.3,
+    }  # fmt: skip
+    data = {}
+    for name, value in base.items():
+        values = np.full(N, value, dtype=float)
+        if name.startswith(("Ux", "Uy", "Uz")) and "SONIC" not in name:
+            values = values * (1 + 0.05 * rng.standard_normal(N))
+        data[name] = values
+    for name in ("Ts_0.04ma", "Ts_0.04mb"):
+        data[name] = data[name] + 0.5 * np.arange(N)  # warming 0.5 K per record
+    data.update(overrides)
+
+    time = pd.date_range("2025-01-01 10:00", periods=N, freq="30min")
+    ds = xr.Dataset(coords={"time": time, "latitude": [-34.0], "longitude": [140.6]})
+    for name, values in data.items():
+        height = (
+            -float(name.split("_")[1].rstrip("mab"))
+            if name[:2] in ("Fg", "Ts", "Sw")
+            else (2.0 if name.endswith("_2m") else 20.0)
+        )
+        ds[name] = (("time", "latitude", "longitude"), np.reshape(values, (N, 1, 1)))
+        ds[name].attrs = {"height": height, "statistic_type": "average"}
+    ds["Ux_SONIC_Av"].attrs["instrument_history"] = _history(
+        "Campbell Scientific CSAT3B"
+    )
+    ds["UxC"].attrs["instrument_history"] = [
+        *_history("Campbell Scientific CSAT3B", "sonic_anemometer"),
+        *_history("LI-COR LI-7500RS", "irga"),
+    ]
+    ds.attrs = {"time_step": 30, "flux_system": "TERNFLUX", "canopy_height": 3.0}
+    return ds
+
+
+ARRAYS = {
+    "a": {"Fg": "Fg_0.08ma", "Ts": ["Ts_0.04ma", "Ts_0.04mb"], "Sws": ["Sws_0.05ma"]},
+    "b": {"Fg": "Fg_0.08mb", "Ts": ["Ts_0.04mb"], "Sws": ["Sws_0.05mb"]},
+}
+
+
+def _run(ds=None, **schema):
+    ds = _l2() if ds is None else ds
+    schema = L3ConfigSchema(site="Test", **{"soil_arrays": ARRAYS, **schema})
+    defaults = load_l3_defaults()
+    config = resolve_l3_config_from_dataset(schema, ds, defaults=defaults)
+    return l3_pipeline.apply_l3(ds, config, defaults), config
+
+
+def _v(ds, name):
+    return ds[name].values.ravel()
+
+
+class L3PipelineTestCase(unittest.TestCase):
+    def test_inputs_fixture_is_complete(self):
+        self.assertTrue(set(FLUX_CALCULATION_INPUTS) <= set(_l2().data_vars))
+
+    def test_ta_merges_sonic_as_fallback(self):
+        Ta = np.full(N, 25.0)
+        Ta[2] = np.nan
+        out, _ = _run(_l2(Ta_2m=Ta))
+        flags = _v(out, "Ta_QCFlag")
+        self.assertEqual(flags[2], FALLBACK)
+        self.assertEqual(set(flags[[0, 1, 3]]), {0})
+        # Ta from Tv: a little below the virtual temperature (26 degC).
+        self.assertTrue(24.0 < _v(out, "Ta")[2] < 26.0)
+        self.assertIn("Ta_SONIC_Av", out)
+
+    def test_calculated_fluxes_preferred_ingested_fills(self):
+        UzT = _l2()["UzT"].values.ravel().copy()
+        UzT[4] = np.nan
+        out, _ = _run(_l2(UzT=UzT))
+        Fh, flags = _v(out, "Fh"), _v(out, "Fh_QCFlag")
+        self.assertEqual(flags[4], FALLBACK)
+        self.assertEqual(Fh[4], 180.0)  # the logger's flux fills the gap
+        self.assertTrue(np.all(flags[[0, 1, 2, 3, 5, 6, 7]] == 0))
+        self.assertFalse(np.allclose(Fh[[0, 1]], 180.0))  # calculated elsewhere
+        # Physically sane: daytime upward heat, downward CO2.
+        self.assertTrue(np.all(Fh[~np.isnan(Fh)] > 0))
+        self.assertTrue(np.all(_v(out, "Fco2") < 0))
+
+    def test_dropped_ingested_flux_never_fills(self):
+        UzC = _l2()["UzC"].values.ravel().copy()
+        UzC[4] = np.nan
+        out, config = _run(_l2(UzC=UzC), drop_ingested=["Fe", "Fco2"])
+        self.assertEqual(config.drop_ingested, ("Fco2", "Fe"))
+        Fco2, flags = _v(out, "Fco2"), _v(out, "Fco2_QCFlag")
+        self.assertTrue(np.isnan(Fco2[4]))
+        self.assertEqual(flags[4], MISSING)
+        self.assertEqual(out["Fco2"].attrs["l3_merge"], "calculated")
+        self.assertEqual(out.attrs["l3_drop_ingested"], "Fco2, Fe")
+        # Fluxes not listed still fill from the logger.
+        self.assertEqual(out["Fh"].attrs["l3_merge"], "calculated, ingested")
+
+    def test_ingested_preference_keeps_logger_fluxes(self):
+        out, _ = _run(flux_preference="ingested")
+        np.testing.assert_array_equal(_v(out, "Fh"), np.full(N, 180.0))
+
+    def test_wpl_off_for_closed_path(self):
+        open_path, _ = _run()
+        ds = _l2()
+        ds["UxC"].attrs["instrument_history"] = [
+            *_history("Campbell Scientific CSAT3B", "sonic_anemometer"),
+            *_history("Campbell Scientific EC155", "irga"),
+        ]
+        closed, config = _run(ds)
+        self.assertFalse(config.irga_periods[0].apply_wpl)
+        # WPL adds a positive density term to the (negative) daytime CO2 flux.
+        self.assertTrue(np.all(_v(closed, "Fco2") < _v(open_path, "Fco2")))
+
+    def test_soil_storage_per_plate_and_fallback(self):
+        Ts_a = _l2()["Ts_0.04ma"].values.ravel().copy()
+        Ts_a[3] = np.nan  # array a's own sensor drops out for one record
+        out, config = _run(_l2(**{"Ts_0.04ma": Ts_a}))
+        Fg, flags = _v(out, "Fg"), _v(out, "Fg_QCFlag")
+
+        def storage(Ts, Sws):
+            return calc.calculate_soil_heat_storage(
+                Ts=Ts,
+                Sws=Sws,
+                depth=0.08,
+                bulk_density=config.soil.bulk_density,
+                organic_content=config.soil.organic_content,
+                interval_seconds=1800,
+            )
+
+        Ts_b = _l2()["Ts_0.04mb"].values.ravel()
+        a = 50.0 + storage(Ts_b, 0.2)[3]  # b's own record, not a spliced one
+        b = 40.0 + storage(Ts_b, 0.3)[3]
+        self.assertAlmostEqual(Fg[3], (a + b) / 2)
+        self.assertEqual(flags[3], FALLBACK)
+        self.assertEqual(flags[2], 0)
+        # The first record has no predecessor: no storage, so both arrays drop.
+        self.assertEqual(flags[0], DROPPED)
+        self.assertTrue(np.isnan(Fg[0]))
+
+    def test_array_without_sws_drops_out(self):
+        Sws_b = np.full(N, 0.3)
+        Sws_b[5] = np.nan
+        out, _ = _run(_l2(**{"Sws_0.05mb": Sws_b}))
+        Fg, flags = _v(out, "Fg"), _v(out, "Fg_QCFlag")
+        self.assertEqual(flags[5], DROPPED)
+        full, _ = _run()
+        self.assertNotAlmostEqual(Fg[5], _v(full, "Fg")[5])  # only array a left
+        self.assertTrue(np.isfinite(Fg[5]))
+
+    def test_no_storage_correction_averages_plates(self):
+        out, _ = _run(correct_fg_for_storage=False)
+        np.testing.assert_allclose(_v(out, "Fg"), 45.0)
+        np.testing.assert_allclose(_v(out, "Fa"), 400.0 - 45.0)
+
+    def test_no_soil_arrays_no_soil_outputs(self):
+        out, _ = _run(soil_arrays={})
+        for name in ("Fg", "Ts", "Sws", "Fa"):
+            self.assertNotIn(name, out)
+
+    def test_range_check_masks_outputs(self):
+        out, _ = _run(_l2(Fh=np.full(N, 5000.0)), flux_preference="ingested")
+        self.assertTrue(np.all(_v(out, "Fh_QCFlag") == L3_FLAG_CODES["range_check"]))
+        self.assertTrue(np.all(np.isnan(_v(out, "Fh"))))
+
+    def test_provenance_attrs(self):
+        out, _ = _run()
+        self.assertEqual(out.attrs["l3_flux_preference"], "calculated")
+        self.assertIn("separation", out.attrs["l3_defaulted"])
+        self.assertEqual(out["Fh_QCFlag"].attrs["flag_meanings"].split()[0], "good")
+
+    def test_unknown_sonic_raises(self):
+        ds = _l2()
+        ds["Ux_SONIC_Av"].attrs["instrument_history"] = _history("Acme Sonic")
+        with self.assertRaises(ValueError):
+            _run(ds)
+
+
+if __name__ == "__main__":
+    unittest.main()

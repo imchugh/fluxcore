@@ -1,4 +1,4 @@
-"""fluxcore: eddy covariance processing core (raw logger files -> L1/L2 Zarr).
+"""fluxcore: eddy covariance processing core (raw logger files -> L1/L2/L3 Zarr).
 
 The names below are the supported API: entry points, contract objects, and
 introspection of fluxcore's own domain. Anything reached by a deeper import
@@ -20,6 +20,7 @@ from fluxcore.orchestration import (
     build_L1_zarr,
     build_L2_nc,
     build_L2_zarr,
+    build_L3_zarr,
 )
 from fluxcore.orchestration.dataframe_builder import build_dataframe_from_context
 from fluxcore.orchestration.dataset_builder import build_dataset_from_context
@@ -40,6 +41,12 @@ from fluxcore.services.metadata.canonical_quantity_registry import (
 from fluxcore.services.metadata.file_group_builder import (
     FileGroup,
     get_variables_from_file,
+)
+from fluxcore.services.metadata.l3_config_schema import (
+    GeometryPolicy,
+    L3ConfigSchema,
+    load_l3_config,
+    validate_l3_config_structure,
 )
 from fluxcore.services.metadata.qc_config_schema import (
     RangeCheckSpec,
@@ -76,6 +83,7 @@ __all__ = [
     "build_L1_zarr",
     "build_L2_nc",
     "build_L2_zarr",
+    "build_L3_zarr",
     "build_dataframe_from_context",
     "build_dataset_from_context",
     # Standalone file-in entry points: one control file per site per level
@@ -84,6 +92,7 @@ __all__ = [
     # Contract objects
     "CanonicalQuantityMetadata",
     "FileGroup",
+    "L3ConfigSchema",
     "RangeCheckSpec",
     "SiteConfig",
     "SiteContext",
@@ -96,7 +105,9 @@ __all__ = [
     "build_runtime_config",
     "build_runtime_config_from_file",
     "build_site_metadata_from_file",
+    "load_l3_config",
     "load_qc_config",
+    "validate_l3_config_structure",
     "validate_L1_config_structure",
     "validate_all",
     # Domain vocabulary
@@ -105,6 +116,7 @@ __all__ = [
     "DiagnosticType",
     "FileFormat",
     "FluxSystemType",
+    "GeometryPolicy",
     "LoggerType",
     "SITE_PLACEHOLDER",
     "StatisticType",
