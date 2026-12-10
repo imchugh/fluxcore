@@ -6,8 +6,9 @@ exactly one of {RH, AH}, derives the missing variable from the other plus Ta
 (no pressure needed: it cancels out of the conversion).
 
 derive_co2_mole_fraction: for each CO2c column (Av and Sd only), derives the
-corresponding CO2 dry mole fraction if not already present. Ta_Av and ps_Av are used as
-period-representative inputs for both Av and Sd derivations.
+corresponding CO2 mole fraction in moist air (not dry: no humidity correction) if
+not already present. Ta_Av and ps_Av are used as period-representative inputs for
+both Av and Sd derivations.
 
 add_net_radiation: unlike the two above, always (over)writes Fn from
 Fsd - Fsu + Fld - Flu rather than filling a gap: a logger-computed Fn is
@@ -102,7 +103,10 @@ def derive_missing_humidity(
 def derive_co2_mole_fraction(
     result: DatasetBuildIntermediate,
 ) -> DatasetBuildIntermediate:
-    """Derive CO2 dry mole fraction (umol/mol) from CO2c for all sites.
+    """Derive CO2 mole fraction in moist air (umol/mol) from CO2c for all sites.
+
+    Not a dry mole fraction: CO2c is divided by the molar density of moist air
+    (calculations.calculate_CO2_mole_fraction), with no humidity correction.
 
     Processes Av and Sd columns; skips counters and any column where the
     corresponding CO2 column already exists (e.g. CumberlandPlain).
