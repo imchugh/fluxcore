@@ -1,0 +1,48 @@
+# Template for a site's L3 config (DRAFT; schema: services/metadata/l3_config_schema.py).
+#
+# Copy to {site_name}.yml in the caller's L3 config directory (TERN:
+# site_configs/operational/L3/). A site with no file gets the defaults in full
+# (configs/l3/_l3_defaults.yml plus what the L2 store itself says). Give only
+# what differs. Every section is optional.
+
+site: Example
+
+# Which flux wins where both a calculated (from L2 covariances) and an ingested
+# (logger / 10 Hz) flux exist; the other fills its gaps. Default from the store's
+# flux_system: TERNFLUX -> calculated, EASYFLUX/SMARTFLUX -> ingested. Required
+# for a flux_system with no default (e.g. LEGACY).
+flux_preference: calculated
+
+# Correct Fg for heat storage in the soil above the plates (default true).
+correct_fg_for_storage: true
+
+# Massman geometry. zmd defaults to flux height - 0.66 * canopy height. The
+# separations (m, IRGA relative to sonic, EddyPro convention) default to zero
+# for integrated instruments (IRGASON), else to the network's metadata if the
+# caller supplies it, else to a network default, which the caller's
+# geometry_policy may flag or forbid. Give both separations or neither.
+massman:
+  zmd: 18.0
+  north_separation: 0.12
+  east_separation: 0.05
+  comment: measured on the 2025-03 site visit
+
+# Soil properties for the Fg storage correction (defaults 1600 kg/m^3, 0.01).
+soil:
+  bulk_density: 1450
+  organic_content: 0.02
+
+# Series that differ from the default rules. Each is either merge (first
+# available source wins, in order) or average (mean of the available sources).
+# Defaults: soil sensors averaged per depth ({Q}_{depth}, bare {Q} = shallowest);
+# met and radiation merged per merge_order in _l3_defaults.yml. An entry here
+# replaces that series' default whole. Sources must be L2 variables (or
+# Ta_SONIC_Av, which L3 calculates). Fco2/Fe/Fh/Fm/ustar can't appear here:
+# flux_preference decides them.
+series:
+  Ws:
+    merge: [Ws_SONIC_Av]
+    comment: slow anemometers sit in the canopy wake
+  Ts:
+    average: [Ts_0.08ma, Ts_0.08mb]
+    comment: exclude array c (under mulga)
