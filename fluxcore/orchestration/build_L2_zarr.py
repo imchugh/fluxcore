@@ -2,7 +2,7 @@
 """Apply L2 QC to a site's L1 Zarr store, writing a whole-history L2 Zarr store.
 
 Mirrors build_L1_zarr's build()/update() pair, but reads the site's L1 store
-rather than raw data: a store-to-store transform via qc_pipeline.apply_qc.
+rather than raw data: a store-to-store transform via L2_pipeline.apply_qc.
 
 `build()` is a full rebuild: read the whole L1 store, run QC, overwrite the
 L2 store. `update()` is the incremental path: checkpoint off the L2 store's
@@ -22,10 +22,10 @@ import pandas as pd
 import xarray as xr
 
 from fluxcore.infrastructure import file_io
-from fluxcore.orchestration import incremental_zarr, qc_pipeline
+from fluxcore.orchestration import L2_pipeline, incremental_zarr
 from fluxcore.orchestration.dataset_finishing import assign_coverage_attrs
-from fluxcore.services.metadata import qc_config_schema
-from fluxcore.services.metadata.qc_config_schema import SiteQCConfig
+from fluxcore.services.metadata import L2_config_schema
+from fluxcore.services.metadata.L2_config_schema import SiteQCConfig
 
 logger = logging.getLogger(__name__)
 
@@ -62,16 +62,16 @@ def build(
     l1_path = incremental_zarr.store_path_for(qc_config.site_name, l1_dir, "L1")
 
     ds = xr.open_zarr(l1_path)
-    qc_config_schema.validate_qc_config_variables(
-        qc_config, qc_config_schema.checkable_variables(ds)
+    L2_config_schema.validate_qc_config_variables(
+        qc_config, L2_config_schema.checkable_variables(ds)
     )
 
-    dependency_defaults = qc_config_schema.load_dependency_defaults()
-    range_defaults = qc_config_schema.load_range_defaults()
-    resolved_qc_config = qc_config_schema.resolve_qc_config(
+    dependency_defaults = L2_config_schema.load_dependency_defaults()
+    range_defaults = L2_config_schema.load_range_defaults()
+    resolved_qc_config = L2_config_schema.resolve_qc_config(
         qc_config, dependency_defaults, range_defaults, ds
     )
-    ds = qc_pipeline.apply_qc(ds, resolved_qc_config)
+    ds = L2_pipeline.apply_qc(ds, resolved_qc_config)
     ds.attrs["processing_level"] = PROCESSING_LEVEL
     ds.attrs["config_hash"] = incremental_zarr.hash_config(
         qc_config, dependency_defaults, range_defaults
@@ -123,8 +123,8 @@ def update(
     store_path = incremental_zarr.store_path_for(qc_config.site_name, output_dir, "L2")
     l1_path = incremental_zarr.store_path_for(qc_config.site_name, l1_dir, "L1")
 
-    dependency_defaults = qc_config_schema.load_dependency_defaults()
-    range_defaults = qc_config_schema.load_range_defaults()
+    dependency_defaults = L2_config_schema.load_dependency_defaults()
+    range_defaults = L2_config_schema.load_range_defaults()
 
     def produce_tail(checkpoint: pd.Timestamp) -> xr.Dataset | None:
         lookback_days = max(
@@ -145,13 +145,13 @@ def update(
         if ds.sizes["time"] == 0 or ds.time.values[-1] <= np.datetime64(checkpoint):
             return None
 
-        qc_config_schema.validate_qc_config_variables(
-            qc_config, qc_config_schema.checkable_variables(ds)
+        L2_config_schema.validate_qc_config_variables(
+            qc_config, L2_config_schema.checkable_variables(ds)
         )
-        resolved_qc_config = qc_config_schema.resolve_qc_config(
+        resolved_qc_config = L2_config_schema.resolve_qc_config(
             qc_config, dependency_defaults, range_defaults, ds
         )
-        ds = qc_pipeline.apply_qc(ds, resolved_qc_config)
+        ds = L2_pipeline.apply_qc(ds, resolved_qc_config)
 
         ds = ds.sel(time=slice(tail_start, None))
         if lookback_days > 0:

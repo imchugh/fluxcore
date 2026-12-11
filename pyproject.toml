@@ -27,7 +27,7 @@ dask = ["dask"]
 include = ["fluxcore*"]
 
 [tool.setuptools.package-data]
-fluxcore = ["configs/*.yml", "configs/qc/*.yml", "configs/l3/*.yml"]
+fluxcore = ["configs/*.yml", "configs/L2/*.yml", "configs/L3/*.yml"]
 
 [tool.ruff]
 line-length = 88

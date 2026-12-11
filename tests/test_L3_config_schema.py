@@ -1,4 +1,4 @@
-"""Tests for services/metadata/l3_config_schema.py."""
+"""Tests for services/metadata/L3_config_schema.py."""
 
 import tempfile
 import unittest
@@ -7,15 +7,15 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from fluxcore.domain.constants import CONFIG_PATH
-from fluxcore.services.metadata.l3_config_schema import (
+from fluxcore.services.metadata.L3_config_schema import (
     FLUX_CALCULATION_INPUTS,
     FluxPreference,
     GeometryPolicy,
     L3ConfigSchema,
     Provenance,
-    load_l3_config,
-    resolve_l3_config,
-    validate_l3_config_structure,
+    load_L3_config,
+    resolve_L3_config,
+    validate_L3_config_structure,
 )
 
 # Calperum's L2 store, as of 2026-12 (name -> height attr), trimmed of the
@@ -70,7 +70,7 @@ def _irga(instrument="LI-COR LI-7500RS", start=None, end=None, **separation):
 
 
 def _resolve(schema=None, heights=CALPERUM, attrs=None, irga_history=None, **kw):
-    return resolve_l3_config(
+    return resolve_L3_config(
         schema or L3ConfigSchema(site="Calperum"),
         heights=heights,
         attrs={**CALPERUM_ATTRS, **(attrs or {})},
@@ -90,22 +90,22 @@ class L3StructureTestCase(unittest.TestCase):
         return self.dir / name
 
     def test_template_validates(self):
-        schema = validate_l3_config_structure(CONFIG_PATH / "l3" / "_template.yml")
+        schema = validate_L3_config_structure(CONFIG_PATH / "L3" / "_template.yml")
         self.assertEqual(schema.series["Ws"].sources, ["Ws_SONIC_Av"])
 
     def test_header_only_file_is_empty(self):
         self._write("Calperum.yml", "site: Calperum\nseries:\n")
-        schema = load_l3_config("Calperum", self.dir)
+        schema = load_L3_config("Calperum", self.dir)
         self.assertEqual(schema.series, {})
         self.assertIsNone(schema.flux_preference)
 
     def test_missing_file_is_all_defaults(self):
-        self.assertEqual(load_l3_config("Nowhere", self.dir).series, {})
+        self.assertEqual(load_L3_config("Nowhere", self.dir).series, {})
 
     def test_site_name_must_match(self):
         self._write("Calperum.yml", "site: Yanco\n")
         with self.assertRaises(ValueError):
-            load_l3_config("Calperum", self.dir)
+            load_L3_config("Calperum", self.dir)
 
     def test_series_needs_exactly_one_method(self):
         for bad in ({}, {"merge": ["a"], "average": ["b"]}, {"merge": []}):
@@ -180,7 +180,7 @@ class L3ResolutionTestCase(unittest.TestCase):
         )
 
     def test_no_soil_default(self):
-        log = "fluxcore.services.metadata.l3_config_schema"
+        log = "fluxcore.services.metadata.L3_config_schema"
         with self.assertLogs(log, level="WARNING") as cm:
             cfg = _resolve()
         self.assertIn("no soil_arrays", cm.output[0])
@@ -189,7 +189,7 @@ class L3ResolutionTestCase(unittest.TestCase):
         self.assertNotIn("soil", cfg.defaulted)  # nothing to correct
 
     def test_soil_arrays_carried_and_checked(self):
-        log = "fluxcore.services.metadata.l3_config_schema"
+        log = "fluxcore.services.metadata.L3_config_schema"
         two = {h: CALPERUM_ARRAYS[h] for h in "ab"}
         with self.assertLogs(log, level="WARNING") as cm:
             cfg = _resolve(L3ConfigSchema(site="Calperum", soil_arrays=two))
@@ -249,7 +249,7 @@ class L3ResolutionTestCase(unittest.TestCase):
     def test_geometry_policy(self):
         _resolve(geometry_policy=GeometryPolicy.ALLOW)
         with self.assertLogs(
-            "fluxcore.services.metadata.l3_config_schema", level="WARNING"
+            "fluxcore.services.metadata.L3_config_schema", level="WARNING"
         ):
             _resolve(geometry_policy=GeometryPolicy.FLAG)
         with self.assertRaises(ValueError):

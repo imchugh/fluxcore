@@ -1,4 +1,4 @@
-"""Tests for orchestration/qc_pipeline.py."""
+"""Tests for orchestration/L2_pipeline.py."""
 
 import unittest
 
@@ -6,9 +6,10 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from fluxcore.orchestration import qc_pipeline
-from fluxcore.services.metadata import qc_config_schema
-from fluxcore.services.metadata.qc_config_schema import (
+from fluxcore.domain.flags import FLAG_CODES
+from fluxcore.orchestration import L2_pipeline
+from fluxcore.services.metadata import L2_config_schema
+from fluxcore.services.metadata.L2_config_schema import (
     RangeCheckSpec,
     SiteQCConfig,
     VariableQCSpec,
@@ -56,14 +57,14 @@ class ApplyQCTestCase(unittest.TestCase):
                 ),
             },
         )
-        out = qc_pipeline.apply_qc(ds, qc_config)
+        out = L2_pipeline.apply_qc(ds, qc_config)
 
         ta_values = out["Ta_Av"].squeeze(("latitude", "longitude")).values
         self.assertTrue(np.isnan(ta_values[3]))
         self.assertFalse(np.isnan(ta_values[0]))
 
         flags = out["Ta_Av_QCFlag"].squeeze(("latitude", "longitude")).values
-        self.assertEqual(flags[3], qc_pipeline.QC_FLAG_CODES["range_check"])
+        self.assertEqual(flags[3], FLAG_CODES["range_check"])
         self.assertEqual(flags[0], 0)
 
     def test_unconfigured_variable_passes_through(self):
@@ -76,7 +77,7 @@ class ApplyQCTestCase(unittest.TestCase):
                 ),
             },
         )
-        out = qc_pipeline.apply_qc(ds, qc_config)
+        out = L2_pipeline.apply_qc(ds, qc_config)
         xr.testing.assert_identical(out["Fco2"], ds["Fco2"])
 
     def test_chained_dependency_propagates(self):
@@ -90,13 +91,13 @@ class ApplyQCTestCase(unittest.TestCase):
                 "Fco2": VariableQCSpec(dependency_check=["Ta_Av"]),
             },
         )
-        out = qc_pipeline.apply_qc(ds, qc_config)
+        out = L2_pipeline.apply_qc(ds, qc_config)
 
         fco2_values = out["Fco2"].squeeze(("latitude", "longitude")).values
         self.assertTrue(np.isnan(fco2_values[3]))
 
         flags = out["Fco2_QCFlag"].squeeze(("latitude", "longitude")).values
-        self.assertEqual(flags[3], qc_pipeline.QC_FLAG_CODES["dependency_check"])
+        self.assertEqual(flags[3], FLAG_CODES["dependency_check"])
 
     def test_missing_bit_set_for_nan_input(self):
         ds = _build_dataset()
@@ -105,9 +106,9 @@ class ApplyQCTestCase(unittest.TestCase):
             site_name="TestSite",
             variables={"Ta_Av": VariableQCSpec()},
         )
-        out = qc_pipeline.apply_qc(ds, qc_config)
+        out = L2_pipeline.apply_qc(ds, qc_config)
         flags = out["Ta_Av_QCFlag"].squeeze(("latitude", "longitude")).values
-        self.assertEqual(flags[5], qc_pipeline.QC_FLAG_CODES["missing"])
+        self.assertEqual(flags[5], FLAG_CODES["missing"])
 
     def test_later_check_wins_when_multiple_fail(self):
         ds = _build_dataset()  # Ta_Av[3] = 200.0, out of range
@@ -122,12 +123,12 @@ class ApplyQCTestCase(unittest.TestCase):
                 ),
             },
         )
-        out = qc_pipeline.apply_qc(ds, qc_config)
+        out = L2_pipeline.apply_qc(ds, qc_config)
         flags = out["Ta_Av_QCFlag"].squeeze(("latitude", "longitude")).values
         # Index 3 fails both range_check and exclude_dates. PyFluxPro's own
         # execution order runs exclude_dates after range_check and
         # unconditionally overwrites -- so its code wins, not a sum of both.
-        self.assertEqual(flags[3], qc_pipeline.QC_FLAG_CODES["exclude_dates"])
+        self.assertEqual(flags[3], FLAG_CODES["exclude_dates"])
 
     def test_dependency_check_can_overwrite_missing(self):
         ds = _build_dataset()
@@ -141,13 +142,13 @@ class ApplyQCTestCase(unittest.TestCase):
                 "Fco2": VariableQCSpec(dependency_check=["Ta_Av"]),
             },
         )
-        out = qc_pipeline.apply_qc(ds, qc_config)
+        out = L2_pipeline.apply_qc(ds, qc_config)
         flags = out["Fco2_QCFlag"].squeeze(("latitude", "longitude")).values
         # Fco2[3] is itself NaN (would be "missing"=1) AND its precursor
         # Ta_Av[3] fails range_check -- dependency_check only tests the
         # precursor's flag, not Fco2's own value, and (matching PyFluxPro's
         # general unconditional-overwrite pattern) overwrites regardless.
-        self.assertEqual(flags[3], qc_pipeline.QC_FLAG_CODES["dependency_check"])
+        self.assertEqual(flags[3], FLAG_CODES["dependency_check"])
 
 
 class FlagCheckTestCase(unittest.TestCase):
@@ -170,7 +171,7 @@ class FlagCheckTestCase(unittest.TestCase):
 
     def _config(self, **extra):
         spec = VariableQCSpec(
-            flag_check=qc_config_schema.FlagCheckSpec(
+            flag_check=L2_config_schema.FlagCheckSpec(
                 source=["Fco2_QC"], reject=[8, 9]
             ),
             **extra,
@@ -178,7 +179,7 @@ class FlagCheckTestCase(unittest.TestCase):
         return SiteQCConfig(site_name="TestSite", variables={"Fco2": spec})
 
     def test_rejected_flags_mask_target_with_code_9(self):
-        out = qc_pipeline.apply_qc(self._ds(), self._config())
+        out = L2_pipeline.apply_qc(self._ds(), self._config())
         flags = out["Fco2_QCFlag"].squeeze(("latitude", "longitude")).values
         self.assertEqual(flags.tolist(), [0] * 7 + [9, 9, 0])
         fco2 = out["Fco2"].squeeze(("latitude", "longitude")).values
@@ -187,7 +188,7 @@ class FlagCheckTestCase(unittest.TestCase):
 
     def test_flag_variable_left_unmasked_and_its_qcflag_dropped(self):
         ds = self._ds()
-        out = qc_pipeline.apply_qc(ds, self._config())
+        out = L2_pipeline.apply_qc(ds, self._config())
         xr.testing.assert_identical(out["Fco2_QC"], ds["Fco2_QC"])
         self.assertNotIn("Fco2_QC_QCFlag", out)
 
@@ -197,19 +198,19 @@ class FlagCheckTestCase(unittest.TestCase):
                 {"start": "2020-01-01T03:30:00", "end": "2020-01-01T03:30:00"}
             ]
         )
-        out = qc_pipeline.apply_qc(self._ds(), cfg)
+        out = L2_pipeline.apply_qc(self._ds(), cfg)
         flags = out["Fco2_QCFlag"].squeeze(("latitude", "longitude")).values
         # Record 7 (03:30) is flagged by both; PyFluxPro order lets the later
         # exclude_dates check win.
-        self.assertEqual(flags[7], qc_pipeline.QC_FLAG_CODES["exclude_dates"])
-        self.assertEqual(flags[8], qc_pipeline.QC_FLAG_CODES["flag_check"])
+        self.assertEqual(flags[7], FLAG_CODES["exclude_dates"])
+        self.assertEqual(flags[8], FLAG_CODES["flag_check"])
 
 
 class ApplyQCWithResolvedDefaultsIntegrationTestCase(unittest.TestCase):
     """apply_qc no longer knows about defaults at all -- range_defaults and
     _dependency_defaults.yml resolution now happen upstream, in
-    qc_config_schema.resolve_qc_config, before apply_qc ever runs (see
-    tests/test_qc_config_schema.py for resolve_qc_config's own tests).
+    L2_config_schema.resolve_qc_config, before apply_qc ever runs (see
+    tests/test_L2_config_schema.py for resolve_qc_config's own tests).
     This is the one integration behavior worth covering here: a merged-in
     default range_check on a dependency_check *source* has to correctly
     propagate through dependency_graph_order()/resolved_bad to whatever
@@ -238,13 +239,13 @@ class ApplyQCWithResolvedDefaultsIntegrationTestCase(unittest.TestCase):
         }
         range_defaults = {"Diag": {"SONIC": [0, 1000]}}
 
-        merged = qc_config_schema.resolve_qc_config(
+        merged = L2_config_schema.resolve_qc_config(
             site_config, dependency_defaults, range_defaults, ds
         )
-        out = qc_pipeline.apply_qc(ds, merged)
+        out = L2_pipeline.apply_qc(ds, merged)
 
         fco2_flags = out["Fco2_QCFlag"].squeeze(("latitude", "longitude")).values
-        self.assertEqual(fco2_flags[3], qc_pipeline.QC_FLAG_CODES["dependency_check"])
+        self.assertEqual(fco2_flags[3], FLAG_CODES["dependency_check"])
         self.assertEqual(fco2_flags[0], 0)
 
 
@@ -256,7 +257,7 @@ class CorrectionTestCase(unittest.TestCase):
             site_name="TestSite",
             variables={"Ta_Av": VariableQCSpec.model_validate(spec)},
         )
-        out = qc_pipeline.apply_qc(ds, qc_config)
+        out = L2_pipeline.apply_qc(ds, qc_config)
         return (
             out["Ta_Av"].squeeze().to_numpy(),
             out["Ta_Av_QCFlag"].squeeze().to_numpy(),
@@ -295,7 +296,7 @@ class CorrectionTestCase(unittest.TestCase):
                 )
             },
         )
-        out = qc_pipeline.apply_qc(ds, qc_config)
+        out = L2_pipeline.apply_qc(ds, qc_config)
         values = out["Ta_Av"].squeeze().to_numpy()
         flags = out["Ta_Av_QCFlag"].squeeze().to_numpy()
         # Records 0-3 untouched; 4-7 absolute; 8-9 absolute then doubled.
@@ -315,7 +316,7 @@ class CorrectionTestCase(unittest.TestCase):
                 "Fco2": VariableQCSpec(dependency_check=["Ta_Av"]),
             },
         )
-        out = qc_pipeline.apply_qc(ds, qc_config)
+        out = L2_pipeline.apply_qc(ds, qc_config)
         self.assertEqual(int(out["Fco2_QCFlag"].sum()), 0)
         self.assertEqual(int(out["Fco2"].isnull().sum()), 0)
 

@@ -129,7 +129,7 @@ class InstrumentHistory:
         same sensor) are one period, from the first's begin to the last's
         end, unless one is measured and the other calculated (a spec's
         calculate_from). An instrument can't return after a changeover
-        (rejected by runtime_config_builder), so each role's instruments are
+        (rejected by L1_config_builder), so each role's instruments are
         distinct.
         """
         first = var_specs[0].instrument

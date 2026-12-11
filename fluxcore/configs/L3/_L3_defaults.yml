@@ -1,4 +1,4 @@
-# Shared, site-independent L3 defaults (fluxcore/services/metadata/l3_config_schema.py).
+# Shared, site-independent L3 defaults (fluxcore/services/metadata/L3_config_schema.py).
 #
 # L3 is a lightweight PyFluxPro-style backstop: it calculates fluxes from the L2
 # covariances where those exist, picks each final flux from the calculated or the

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Assemble SiteRuntimeConfig from a structurally-validated SiteConfig.
+"""L1 site config: assemble SiteRuntimeConfig from a validated SiteConfig.
 
-Name syntax, quantity/units checks, and object assembly only; no external
-lookups. Two inputs are optional, adapter-supplied data: `instrument_uris`
-(instrument name -> URI; omitted, every `instrument_uri` is None) and
-`input_data_path` (where the site's raw files live; required later by
-file_group_builder.build_file_groups). A third, `input_patch_path`, is where
-the site's `.patch` gap-fill files live; None means the site has none.
+See L1_config_schema for what L1 is responsible for. This module is the
+second half of loading an L1 config: name syntax, quantity/units checks, and
+object assembly only; no external lookups. Two inputs are optional,
+adapter-supplied data: `instrument_uris` (instrument name -> URI; omitted,
+every `instrument_uri` is None) and `input_data_path` (where the site's raw
+files live; required later by file_group_builder.build_file_groups). A third,
+`input_patch_path`, is where the site's `.patch` gap-fill files live; None
+means the site has none.
 
 Two entry points:
     - build_runtime_config_from_file(file_path, input_data_path=None): raw
@@ -37,7 +39,7 @@ from fluxcore.services.metadata.canonical_quantity_registry import (
     CanonicalQuantityMetadata,
     build_canonical_quantity_registry,
 )
-from fluxcore.services.metadata.site_config_schema import (
+from fluxcore.services.metadata.L1_config_schema import (
     SiteConfig,
     validate_L1_config_structure,
 )
@@ -77,7 +79,7 @@ class RawVariableMetadata:
 class VariableDefinition:
     """Complete definition of one canonical variable.
 
-    Assembled by runtime_config_builder from its raw inputs, canonical
+    Assembled by L1_config_builder from its raw inputs, canonical
     quantity metadata, and parsed name. variable_registry then flattens each
     of its raw inputs into a VariableSpec.
     """

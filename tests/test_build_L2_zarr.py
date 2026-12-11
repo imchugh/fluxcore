@@ -11,7 +11,7 @@ import xarray as xr
 
 from fluxcore.infrastructure import file_io
 from fluxcore.orchestration import build_L2_zarr
-from fluxcore.services.metadata import qc_config_schema
+from fluxcore.services.metadata import L2_config_schema
 
 
 def _build_l1_dataset(n, time_step=30, start="2020-01-01", value=10.0):
@@ -57,9 +57,9 @@ class BuildL2ZarrTestCase(unittest.TestCase):
 
         self._write_site_qc("Ta_Av:\n  range_check: {lower: -10, upper: 50}\n")
 
-        # Shared defaults resolve from QC_DEFAULTS_DIR; point it at the same
+        # Shared defaults resolve from L2_DEFAULTS_DIR; point it at the same
         # temp dir as the site's own TestSite.yml.
-        patcher = mock.patch.object(qc_config_schema, "QC_DEFAULTS_DIR", self.qc_dir)
+        patcher = mock.patch.object(L2_config_schema, "L2_DEFAULTS_DIR", self.qc_dir)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -71,7 +71,7 @@ class BuildL2ZarrTestCase(unittest.TestCase):
         )
 
     def _qc_config(self):
-        return qc_config_schema.load_qc_config("TestSite", config_dir=self.qc_dir)
+        return L2_config_schema.load_qc_config("TestSite", config_dir=self.qc_dir)
 
     def _write_l1(self, ds):
         file_io.write_zarr(ds=ds, store_path=self.l1_dir / "TestSite_L1.zarr")
@@ -194,8 +194,8 @@ class BuildL2ZarrTestCase(unittest.TestCase):
         self.assertEqual(out.sizes["time"], 20)
 
     def test_dependency_default_applies_from_shared_file(self):
-        # configs/qc/_dependency_defaults.yml resolves via the same
-        # QC_DEFAULTS_DIR patch as _range_defaults.yml, which this fixture
+        # configs/L2/_dependency_defaults.yml resolves via the same
+        # L2_DEFAULTS_DIR patch as _range_defaults.yml, which this fixture
         # already points at self.qc_dir (alongside the site's own
         # TestSite.yml, a different filename in the same directory).
         (self.qc_dir / "_dependency_defaults.yml").write_text(

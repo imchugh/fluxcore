@@ -25,7 +25,7 @@ from fluxcore.services.metadata.instrument_history import (
     InstrumentHistory,
     InstrumentPeriod,
 )
-from fluxcore.services.metadata.runtime_config_builder import (
+from fluxcore.services.metadata.L1_config_builder import (
     build_runtime_config_from_file,
 )
 from fluxcore.services.metadata.variable_registry import (

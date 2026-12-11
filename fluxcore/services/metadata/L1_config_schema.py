@@ -1,5 +1,21 @@
 #!/usr/bin/env python3
-"""Pydantic schema models and structural validation for site YAML configs."""
+"""L1 site config: Pydantic schema and structural validation (the YAML file).
+
+L1 homogenises: it reads a site's raw logger files and writes each variable
+exactly as logged, under its canonical name, in canonical units, with the
+instrument that measured it (stitched across logger and instrument changes,
+gaps filled from patch files). L1 makes no judgements about the data: no QC,
+and no sign, scale or offset corrections (those are L2 config, kept visible
+as metadata). The only values L1 adds are calculations a site's config asks
+for (`calculate_from`) and same-sensor derivations (e.g. AH from an HMP's RH).
+
+The config maps raw columns to canonical variables: per variable its inputs
+(column, file, units, instrument, period), height and statistic, plus the
+site's file groups and flux system. This module checks the YAML's structure
+only; L1_config_builder checks names, quantities and units and assembles the
+SiteRuntimeConfig contract object. Network-specific resolution (instrument
+URIs, where raw files live) happens between the two, in the caller's adapter.
+"""
 
 import re
 from datetime import datetime
@@ -538,7 +554,7 @@ class SiteConfig(BaseModel):
         calculated, and must not itself have a calculated input: sources are
         read from the assembled measured data, so calculations don't chain.
         Whether the sources' quantities fit the calculation is checked by
-        runtime_config_builder, which knows the quantities.
+        L1_config_builder, which knows the quantities.
         """
         calculated_vars = {
             name

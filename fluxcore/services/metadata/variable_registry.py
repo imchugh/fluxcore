@@ -19,7 +19,7 @@ from fluxcore.services.metadata.canonical_quantity_registry import (
     resolve_variance_units,
 )
 from fluxcore.services.metadata.file_group_builder import FileGroup
-from fluxcore.services.metadata.runtime_config_builder import SiteRuntimeConfig
+from fluxcore.services.metadata.L1_config_builder import SiteRuntimeConfig
 
 
 @dataclass(frozen=True)

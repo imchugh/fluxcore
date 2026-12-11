@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Pydantic schema, loading and resolution for per-site L3 configs (DRAFT).
+"""L3 site config: Pydantic schema, loading and resolution (DRAFT).
 
-L3 is a lightweight backstop in the PyFluxPro mould. It calculates fluxes
+L3 combines sensors and calculates: it merges the met series, calculates
+fluxes and the CO2 mole fraction, and builds the soil series, all from the
+L2 store. It is a lightweight backstop in the PyFluxPro mould. It calculates fluxes
 from the L2 covariances where those exist. Each final flux is then picked
 from the calculated or the ingested series by `flux_preference`, and the other
 series fills the gaps. An ingested flux listed in `drop_ingested` is never
@@ -25,7 +27,7 @@ the mean for that record, which is flagged: an uncorrected plate never enters
 Fg. A site with no soil_arrays gets no L3 Fg, Ts or Sws.
 
 The site file holds processing choices only, as deltas over
-configs/l3/_l3_defaults.yml. Site and installation facts are not configured
+configs/L3/_L3_defaults.yml. Site and installation facts are not configured
 here: they are set at L1 from the network's metadata and read from the L2
 store's attrs. Where a fact is absent, a network default stands in and the
 resolved config records that:
@@ -62,7 +64,7 @@ from fluxcore.services.metadata.variable_name_parser import (
 
 logger = logging.getLogger(__name__)
 
-L3_DEFAULTS_DIR = CONFIG_PATH / "l3"
+L3_DEFAULTS_DIR = CONFIG_PATH / "L3"
 
 # Final fluxes: chosen by flux_preference, never configured as a series.
 FLUX_QUANTITIES = ("Fco2", "Fe", "Fh", "Fm", "ustar")
@@ -275,18 +277,18 @@ class L3ConfigSchema(BaseModel):
         return v
 
 
-def validate_l3_config_structure(file: Path | str) -> L3ConfigSchema:
+def validate_L3_config_structure(file: Path | str) -> L3ConfigSchema:
     """Validate a site L3 config file's YAML structure and return the schema."""
     data = read_yml(file_path=file, enforce_unique_keys=True) or {}
     return L3ConfigSchema(**data)
 
 
-def load_l3_config(site_name: str, config_dir: Path | str) -> L3ConfigSchema:
+def load_L3_config(site_name: str, config_dir: Path | str) -> L3ConfigSchema:
     """Load a site's L3 config, or an empty (all-defaults) one if none exists."""
     file_path = Path(config_dir) / f"{site_name}.yml"
     if not file_path.exists():
         return L3ConfigSchema(site=site_name)
-    schema = validate_l3_config_structure(file_path)
+    schema = validate_L3_config_structure(file_path)
     if schema.site != site_name:
         raise ValueError(
             f"L3 config {file_path} declares site '{schema.site}', "
@@ -295,9 +297,9 @@ def load_l3_config(site_name: str, config_dir: Path | str) -> L3ConfigSchema:
     return schema
 
 
-def load_l3_defaults(config_dir: Path | None = None) -> dict:
-    """Load the shared L3 defaults (configs/l3/_l3_defaults.yml)."""
-    file_path = Path(config_dir or L3_DEFAULTS_DIR) / "_l3_defaults.yml"
+def load_L3_defaults(config_dir: Path | None = None) -> dict:
+    """Load the shared L3 defaults (configs/L3/_L3_defaults.yml)."""
+    file_path = Path(config_dir or L3_DEFAULTS_DIR) / "_L3_defaults.yml"
     return read_yml(file_path=file_path, enforce_unique_keys=True) or {}
 
 
@@ -467,7 +469,7 @@ def _warn_unpaired_plates(
         logger.warning(f"{site}: plates in no soil array, left out of Fg: {unpaired}")
 
 
-def resolve_l3_config(
+def resolve_L3_config(
     schema: L3ConfigSchema,
     *,
     heights: Mapping[str, float | None],
@@ -479,16 +481,16 @@ def resolve_l3_config(
     """Merge a site's L3 choices over the shared defaults and the store's facts.
 
     Args:
-        schema: the site's L3 config (load_l3_config).
+        schema: the site's L3 config (load_L3_config).
         heights: every L2 data variable name -> its `height` attr (or None).
         attrs: the store's global attrs (flux_system, canopy_height,
             soil_bulk_density, soil_organic_content).
         irga_history: the IRGA's instrument-history periods (attr form:
             instrument, start, end, optional north/east_separation).
         geometry_policy: allow / flag / forbid default Massman geometry.
-        defaults: the shared defaults (load_l3_defaults()), for tests.
+        defaults: the shared defaults (load_L3_defaults()), for tests.
     """
-    defaults = defaults if defaults is not None else load_l3_defaults()
+    defaults = defaults if defaults is not None else load_L3_defaults()
     site = schema.site
     flux_system = attrs.get("flux_system")
 
@@ -516,7 +518,7 @@ def resolve_l3_config(
         if unknown:
             raise ValueError(
                 f"{site}: no L3 instrument geometry for IRGA(s) {unknown}; "
-                "add them to _l3_defaults.yml instrument_geometry"
+                "add them to _L3_defaults.yml instrument_geometry"
             )
         zmd, zmd_source = _resolve_zmd(
             _flux_height(heights), attrs.get("canopy_height"), defaults
@@ -590,16 +592,16 @@ def irga_history_from_dataset(ds: xr.Dataset) -> list[dict]:
     return []
 
 
-def resolve_l3_config_from_dataset(
+def resolve_L3_config_from_dataset(
     schema: L3ConfigSchema, ds: xr.Dataset, **kwargs
 ) -> SiteL3Config:
-    """resolve_l3_config with the store's facts read from an L2 Dataset."""
+    """resolve_L3_config with the store's facts read from an L2 Dataset."""
     heights = {
         v: ds[v].attrs.get("height")
         for v in ds.data_vars
         if not v.endswith("_QCFlag") and v != "crs"
     }
-    return resolve_l3_config(
+    return resolve_L3_config(
         schema,
         heights=heights,
         attrs=ds.attrs,

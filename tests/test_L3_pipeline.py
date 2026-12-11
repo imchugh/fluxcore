@@ -1,4 +1,4 @@
-"""Tests for orchestration/l3_pipeline.py, on a small synthetic L2 Dataset."""
+"""Tests for orchestration/L3_pipeline.py, on a small synthetic L2 Dataset."""
 
 import unittest
 
@@ -6,20 +6,20 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from fluxcore.orchestration import l3_pipeline
-from fluxcore.orchestration.l3_pipeline import L3_FLAG_CODES
+from fluxcore.domain.flags import FLAG_CODES
+from fluxcore.orchestration import L3_pipeline
 from fluxcore.services.data import calculations as calc
-from fluxcore.services.metadata.l3_config_schema import (
+from fluxcore.services.metadata.L3_config_schema import (
     FLUX_CALCULATION_INPUTS,
     L3ConfigSchema,
-    load_l3_defaults,
-    resolve_l3_config_from_dataset,
+    load_L3_defaults,
+    resolve_L3_config_from_dataset,
 )
 
 N = 8
-FALLBACK = L3_FLAG_CODES["fallback"]
-MISSING = L3_FLAG_CODES["missing"]
-DROPPED = L3_FLAG_CODES["soil_array_dropped"]
+FALLBACK = FLAG_CODES["fallback"]
+MISSING = FLAG_CODES["missing"]
+DROPPED = FLAG_CODES["soil_array_dropped"]
 
 
 def _history(instrument, role=None):
@@ -101,9 +101,9 @@ def _run(ds=None, **schema):
     schema = L3ConfigSchema(
         site="Test", **{"soil_arrays": ARRAYS, "series": SERIES, "co2": CO2, **schema}
     )
-    defaults = load_l3_defaults()
-    config = resolve_l3_config_from_dataset(schema, ds, defaults=defaults)
-    return l3_pipeline.apply_l3(ds, config, defaults), config
+    defaults = load_L3_defaults()
+    config = resolve_L3_config_from_dataset(schema, ds, defaults=defaults)
+    return L3_pipeline.apply_l3(ds, config, defaults), config
 
 
 def _v(ds, name):
@@ -215,7 +215,7 @@ class L3PipelineTestCase(unittest.TestCase):
 
     def test_range_check_masks_outputs(self):
         out, _ = _run(_l2(Fh=np.full(N, 5000.0)), flux_preference="ingested")
-        self.assertTrue(np.all(_v(out, "Fh_QCFlag") == L3_FLAG_CODES["range_check"]))
+        self.assertTrue(np.all(_v(out, "Fh_QCFlag") == FLAG_CODES["L3_range_check"]))
         self.assertTrue(np.all(np.isnan(_v(out, "Fh"))))
 
     def _derived_co2(self, **overrides):

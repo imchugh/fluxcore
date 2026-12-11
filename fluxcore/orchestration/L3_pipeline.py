@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Apply a site's resolved L3 config to an L2 xr.Dataset (PyFluxPro's L3).
 
-The one place that knows about xr.Dataset in the L3 path, as qc_pipeline is
+The one place that knows about xr.Dataset in the L3 path, as L2_pipeline is
 for L2. Calculations run in a fixed sequence (PyFluxPro's l3qc order); merges
 run on demand, the first time anything asks for their target, so a site's
 merge can use a calculated series (Ta merging Ta_SONIC_Av) without stating
@@ -24,8 +24,8 @@ any order:
 7. a range check (the L2 range defaults) on everything L3 wrote.
 
 Each output overwrites any same-named L2 variable and gets a {var}_QCFlag.
-Flag codes are PyFluxPro's where one exists (1 missing, 16 L3 range check);
-25 and 26 are fluxcore's own (see L3_FLAG_CODES). The intermediates
+Flag codes are domain.flags' L3_FLAGS: PyFluxPro's where one exists
+(1 missing, 16 L3 range check), 25 and 26 fluxcore's own. The intermediates
 (rotated and corrected covariances, densities) are not written.
 """
 
@@ -36,13 +36,13 @@ import numpy as np
 import xarray as xr
 
 from fluxcore.domain.constants import CO2_MOL_MASS
-from fluxcore.orchestration.qc_pipeline import QC_FLAG_CODES
+from fluxcore.domain.flags import FLAG_CODES, L3_FLAGS, flag_attrs
 from fluxcore.services.data import calculations as calc
-from fluxcore.services.metadata import qc_config_schema
+from fluxcore.services.metadata import L2_config_schema
 from fluxcore.services.metadata.canonical_quantity_registry import (
     build_canonical_quantity_registry,
 )
-from fluxcore.services.metadata.l3_config_schema import (
+from fluxcore.services.metadata.L3_config_schema import (
     FLUX_QUANTITIES,
     FluxPreference,
     IrgaPeriod,
@@ -51,26 +51,7 @@ from fluxcore.services.metadata.l3_config_schema import (
 
 logger = logging.getLogger(__name__)
 
-L3_FLAG_CODES = {
-    "missing": QC_FLAG_CODES["missing"],
-    "range_check": 16,  # PyFluxPro's L3 range check
-    # A merge took its value from a source after the first (for a flux: the
-    # non-preferred one); for Fg/Ts/Sws: an array used a fallback sensor.
-    "fallback": 25,
-    # Fg only: an array's plate reported but its Ts or Sws list had nothing
-    # reporting, so the array was left out of the mean.
-    "soil_array_dropped": 26,
-}
-_FLAG_VALUES = [0] + sorted({*QC_FLAG_CODES.values(), *L3_FLAG_CODES.values()})
-_FLAG_MEANINGS = " ".join(
-    ["good"]
-    + [
-        name
-        for _, name in sorted(
-            {v: k for k, v in {**QC_FLAG_CODES, **L3_FLAG_CODES}.items()}.items()
-        )
-    ]
-)
+_FLAG_ATTRS = flag_attrs(L3_FLAGS)
 
 # L2 inputs of the flux calculation, by role.
 _MEANS = {"Ux": "Ux_SONIC_Av", "Uy": "Uy_SONIC_Av", "Uz": "Uz_SONIC_Av"}
@@ -207,7 +188,7 @@ class _L3Builder:
             VP = calc.calculate_VP_from_AH(AH=AH, Ta=Ta)
             dry = calc.calculate_CO2_dry_mole_fraction(CO2c=CO2c, Ta=Ta, ps=ps, VP=VP)
             dry = np.where(np.isfinite(dry), dry, np.nan)
-            dry_flags = np.where(np.isnan(dry), L3_FLAG_CODES["missing"], ta_flags)
+            dry_flags = np.where(np.isnan(dry), FLAG_CODES["missing"], ta_flags)
             how = (
                 "dry mole fraction from CO2c_IRGA_Av, ps, AH and Ta ("
                 + ", then ".join(n for n, _ in Ta_sources)
@@ -308,7 +289,7 @@ class _L3Builder:
         if unknown:
             raise ValueError(
                 f"{self.config.site_name}: no L3 instrument geometry for sonic(s) "
-                f"{unknown}; add them to _l3_defaults.yml instrument_geometry"
+                f"{unknown}; add them to _L3_defaults.yml instrument_geometry"
             )
         for irga in self.config.irga_periods:
             in_irga = _period_mask(times, irga.start, irga.end)
@@ -356,8 +337,8 @@ class _L3Builder:
             Sws, sws_flag = _first_available(np.vstack([self.l2(n) for n in array.Sws]))
             ts_cols.append(Ts)
             sws_cols.append(Sws)
-            fallback["Ts"] |= ts_flag == L3_FLAG_CODES["fallback"]
-            fallback["Sws"] |= sws_flag == L3_FLAG_CODES["fallback"]
+            fallback["Ts"] |= ts_flag == FLAG_CODES["fallback"]
+            fallback["Sws"] |= sws_flag == FLAG_CODES["fallback"]
             if not correct:
                 fg_cols.append(plate)
                 continue
@@ -383,8 +364,8 @@ class _L3Builder:
             dropped |= np.isfinite(plate) & ~np.isfinite(storage)
             used = np.isfinite(corrected)
             fallback["Fg"] |= used & (
-                (storage_flag == L3_FLAG_CODES["fallback"])
-                | (sws_flag == L3_FLAG_CODES["fallback"])
+                (storage_flag == FLAG_CODES["fallback"])
+                | (sws_flag == FLAG_CODES["fallback"])
             )
 
         names = {"Fg": [a.Fg for a in arrays.values()]}
@@ -392,11 +373,9 @@ class _L3Builder:
         names["Sws"] = sorted({n for a in arrays.values() for n in a.Sws})
         for q, cols in (("Fg", fg_cols), ("Ts", ts_cols), ("Sws", sws_cols)):
             values, flags = _average(np.vstack(cols))
-            flags = np.where(
-                (flags == 0) & fallback[q], L3_FLAG_CODES["fallback"], flags
-            )
+            flags = np.where((flags == 0) & fallback[q], FLAG_CODES["fallback"], flags)
             if q == "Fg":
-                flags = np.where(dropped, L3_FLAG_CODES["soil_array_dropped"], flags)
+                flags = np.where(dropped, FLAG_CODES["soil_array_dropped"], flags)
             attrs = _combined_attrs([self.attrs_of(n) for n in names[q]], names[q])
             attrs.update(self.base_attrs(q))
             attrs["l3_soil_arrays"] = json.dumps(
@@ -451,24 +430,24 @@ class _L3Builder:
         return self.out
 
     def _range_check(self) -> None:
-        ranges = qc_config_schema.load_range_defaults()
+        ranges = L2_config_schema.load_range_defaults()
         elevation = self.ds.attrs.get("elevation")
         for name, o in self.out.items():
-            bounds = qc_config_schema.resolve_default_range(
+            bounds = L2_config_schema.resolve_default_range(
                 name, "Av", ranges, elevation=elevation
             )
             if bounds is None:
                 continue
             bad = (o.values < bounds[0]) | (o.values > bounds[1])
-            o.flags = np.where(bad, L3_FLAG_CODES["range_check"], o.flags)
+            o.flags = np.where(bad, FLAG_CODES["L3_range_check"], o.flags)
             o.values = np.where(bad, np.nan, o.values)
 
 
 def apply_l3(ds: xr.Dataset, config: SiteL3Config, defaults: dict) -> xr.Dataset:
     """Run L3 over an L2 Dataset; return it with the L3 outputs added.
 
-    config is the site's resolved L3 config (l3_config_schema.
-    resolve_l3_config_from_dataset) and defaults the shared L3 defaults it
+    config is the site's resolved L3 config (L3_config_schema.
+    resolve_L3_config_from_dataset) and defaults the shared L3 defaults it
     was resolved with (for the instrument geometry).
     """
     outputs = _L3Builder(ds, config, defaults).run()
@@ -486,8 +465,7 @@ def apply_l3(ds: xr.Dataset, config: SiteL3Config, defaults: dict) -> xr.Dataset
         ds[f"{name}_QCFlag"].attrs = {
             "long_name": f"{name} QC flag",
             "units": "1",
-            "flag_values": _FLAG_VALUES,
-            "flag_meanings": _FLAG_MEANINGS,
+            **_FLAG_ATTRS,
         }
     ds.attrs.update(_provenance_attrs(config))
     return ds
@@ -504,8 +482,8 @@ def _first_available(stack: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     idx = np.argmax(finite, axis=0)
     any_ = finite.any(axis=0)
     values = np.where(any_, stack[idx, np.arange(stack.shape[1])], np.nan)
-    flags = np.where(idx == 0, 0, L3_FLAG_CODES["fallback"])
-    return values, np.where(any_, flags, L3_FLAG_CODES["missing"])
+    flags = np.where(idx == 0, 0, FLAG_CODES["fallback"])
+    return values, np.where(any_, flags, FLAG_CODES["missing"])
 
 
 def _average(stack: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -514,7 +492,7 @@ def _average(stack: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     count = finite.sum(axis=0)
     total = np.where(finite, stack, 0.0).sum(axis=0)
     values = np.where(count > 0, total / np.maximum(count, 1), np.nan)
-    return values, np.where(count > 0, 0, L3_FLAG_CODES["missing"])
+    return values, np.where(count > 0, 0, FLAG_CODES["missing"])
 
 
 def _is_calculated(var: xr.DataArray) -> bool:
@@ -527,7 +505,7 @@ def _is_calculated(var: xr.DataArray) -> bool:
 
 
 def _missing_flags(values) -> np.ndarray:
-    return np.where(np.isfinite(values), 0, L3_FLAG_CODES["missing"])
+    return np.where(np.isfinite(values), 0, FLAG_CODES["missing"])
 
 
 def _combined_attrs(attr_list: list[dict], names: list[str]) -> dict:

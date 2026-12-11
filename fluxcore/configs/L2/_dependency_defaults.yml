@@ -1,7 +1,7 @@
 # Network-wide default dependency_check patterns, keyed by exact L1 output
 # variable name. Same shape/validation as a site's own L2 config
-# (services.metadata.qc_config_schema.validate_qc_config_structure). Merged
-# into every site's resolved QC config by qc_config_schema.resolve_qc_config,
+# (services.metadata.L2_config_schema.validate_qc_config_structure). Merged
+# into every site's resolved QC config by L2_config_schema.resolve_qc_config,
 # which silently drops any entry -- or individual dependency_check source --
 # not present in that site's real L1 store. This is what exempts
 # EddyPro-only sites (no Diag_SONIC/Diag_IRGA/raw covariances) from Groups

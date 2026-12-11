@@ -1,4 +1,4 @@
-# Template for a site's L3 config (DRAFT; schema: services/metadata/l3_config_schema.py).
+# Template for a site's L3 config (DRAFT; schema: services/metadata/L3_config_schema.py).
 #
 # Copy to {site_name}.yml in the caller's L3 config directory (TERN:
 # site_configs/operational/L3/). A site with no file gets the defaults, and so no
@@ -8,8 +8,8 @@
 # This file holds processing CHOICES only. Site and installation FACTS (canopy
 # height, measurement heights, sonic-to-IRGA separations, soil bulk density and
 # organic content) are not set here: they come from the L2 store's attrs, set at
-# L1 from the network's metadata, with network defaults (configs/l3/
-# _l3_defaults.yml) standing in where they're unknown.
+# L1 from the network's metadata, with network defaults (configs/L3/
+# _L3_defaults.yml) standing in where they're unknown.
 
 site: Example
 

@@ -19,7 +19,7 @@ class CanonicalQuantityRegistryTestCase(unittest.TestCase):
         self.assertGreater(len(self.registry.quantities), 50)
 
     def test_base_metadata_holds_no_value_range(self):
-        # Value ranges live only in configs/qc/_range_defaults.yml.
+        # Value ranges live only in configs/L2/_range_defaults.yml.
         base = self.registry.get_base_metadata("Fco2")
         self.assertFalse(hasattr(base, "valid_min"))
         self.assertFalse(hasattr(base, "valid_max"))

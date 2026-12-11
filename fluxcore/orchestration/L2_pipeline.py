@@ -12,31 +12,21 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from fluxcore.domain.flags import FLAG_CODES, GOOD_CODES, L2_FLAGS, flag_attrs
 from fluxcore.services.data import qc_service
-from fluxcore.services.metadata.qc_config_schema import SiteQCConfig
+from fluxcore.services.metadata.L2_config_schema import SiteQCConfig
 
-# PyFluxPro's own codes (from pfp_ck.py/pfp_io.py), so {var}_QCFlag is directly
-# comparable with real PyFluxPro output for benchmarking. 0 = OK. Combination
-# is PyFluxPro's scheme too: the corrections (absolute, linear, wd_offset) run first and
-# mark what they changed 10, then each check overwrites the code wherever it
-# fires, in PyFluxPro's execution order (range_check -> flag_check ->
-# exclude_dates -> mad_filter, then dependency_check), so the *last* one wins. A
-# missing value's comparisons are never true (NaN < lower is False, as with
-# PyFluxPro's masked arrays), so "missing" survives the other checks with no
-# special-casing. An OR'd bitmask would keep every cause rather than the last,
-# but would lose that comparability.
-QC_FLAG_CODES = {
-    "missing": 1,
-    "range_check": 2,
-    "exclude_dates": 6,
-    "flag_check": 9,
-    "corrected": 10,
-    "dependency_check": 23,
-    "mad_filter": 24,
-}
-
-# Codes that mark usable data: a corrected value is good, not masked.
-GOOD_CODES = [0, QC_FLAG_CODES["corrected"]]
+# Flag codes are domain.flags' L2_FLAGS: PyFluxPro's own (from pfp_ck.py and
+# pfp_io.py), so {var}_QCFlag is directly comparable with real PyFluxPro output
+# for benchmarking. 0 = OK. Combination is PyFluxPro's scheme too: the
+# corrections (absolute, linear, wd_offset) run first and mark what they
+# changed 10, then each check overwrites the code wherever it fires, in
+# PyFluxPro's execution order (range_check -> flag_check -> exclude_dates ->
+# mad_filter, then dependency_check), so the *last* one wins. A missing value's
+# comparisons are never true (NaN < lower is False, as with PyFluxPro's masked
+# arrays), so "missing" survives the other checks with no special-casing. An
+# OR'd bitmask would keep every cause rather than the last, but would lose that
+# comparability.
 
 
 def apply_qc(
@@ -54,8 +44,8 @@ def apply_qc(
     ordered flag.
 
     qc_config must already be fully resolved (site config merged with
-    configs/qc/_range_defaults.yml and _dependency_defaults.yml via
-    qc_config_schema.resolve_qc_config); apply_qc knows nothing about
+    configs/L2/_range_defaults.yml and _dependency_defaults.yml via
+    L2_config_schema.resolve_qc_config); apply_qc knows nothing about
     defaults. Defaults therefore take part in dependency resolution like any
     other entry: a default range_check on Diag_SONIC is visible to every
     dependency_check that names it.
@@ -70,23 +60,23 @@ def apply_qc(
 
         code = pd.Series(np.zeros(len(series), dtype=int), index=series.index)
         if var_name in corrected:
-            code[corrected[var_name]] = QC_FLAG_CODES["corrected"]
-        code[series.isnull()] = QC_FLAG_CODES["missing"]
+            code[corrected[var_name]] = FLAG_CODES["corrected"]
+        code[series.isnull()] = FLAG_CODES["missing"]
 
         if spec.range_check is not None:
             bad = qc_service.range_check(
                 series, spec.range_check.lower, spec.range_check.upper
             )
-            code[bad] = QC_FLAG_CODES["range_check"]
+            code[bad] = FLAG_CODES["range_check"]
 
         if spec.flag_check is not None:
             flag_series = [_extract_series(ds, src) for src in spec.flag_check.source]
             bad = qc_service.flag_check(flag_series, spec.flag_check.reject)
-            code[bad] = QC_FLAG_CODES["flag_check"]
+            code[bad] = FLAG_CODES["flag_check"]
 
         if spec.exclude_dates is not None:
             bad = qc_service.exclude_dates_check(series.index, spec.exclude_dates)
-            code[bad] = QC_FLAG_CODES["exclude_dates"]
+            code[bad] = FLAG_CODES["exclude_dates"]
 
         if spec.mad_filter is not None:
             reference = _extract_series(ds, spec.mad_filter.reference_var)
@@ -99,7 +89,7 @@ def apply_qc(
                 zfc=spec.mad_filter.zfc,
                 edge_threshold=spec.mad_filter.edge_threshold,
             )
-            code[bad] = QC_FLAG_CODES["mad_filter"]
+            code[bad] = FLAG_CODES["mad_filter"]
 
         if spec.dependency_check is not None:
             dep_flags = [
@@ -109,7 +99,7 @@ def apply_qc(
                 for dep in spec.dependency_check
             ]
             bad = qc_service.dependency_check(dep_flags)
-            code[bad] = QC_FLAG_CODES["dependency_check"]
+            code[bad] = FLAG_CODES["dependency_check"]
 
         resolved_bad[var_name] = ~code.isin(GOOD_CODES)
         ds = _write_flag_and_mask(ds, var_name, code)
@@ -186,11 +176,7 @@ def _extract_series(ds: xr.Dataset, var_name: str) -> pd.Series:
     return series
 
 
-_FLAG_VALUES = [0] + sorted(QC_FLAG_CODES.values())
-_FLAG_MEANINGS = " ".join(
-    ["good"]
-    + [name for _, name in sorted((code, name) for name, code in QC_FLAG_CODES.items())]
-)
+_FLAG_ATTRS = flag_attrs(L2_FLAGS)
 
 
 def _write_flag_and_mask(ds: xr.Dataset, var_name: str, code: pd.Series) -> xr.Dataset:
@@ -205,8 +191,7 @@ def _write_flag_and_mask(ds: xr.Dataset, var_name: str, code: pd.Series) -> xr.D
         {
             "long_name": f"{var_name} QC flag",
             "units": "1",
-            "flag_values": _FLAG_VALUES,
-            "flag_meanings": _FLAG_MEANINGS,
+            **_FLAG_ATTRS,
         }
     )
 

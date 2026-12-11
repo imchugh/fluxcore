@@ -18,7 +18,7 @@ from test_build_L2_zarr import _build_l1_dataset
 from fluxcore import SiteMetadata, run_L1, run_L2
 from fluxcore.infrastructure import file_io
 from fluxcore.orchestration import run_from_file
-from fluxcore.services.metadata import qc_config_schema
+from fluxcore.services.metadata import L2_config_schema
 
 L1_YAML = """\
 site: TestSite
@@ -147,7 +147,7 @@ class RunL2TestCase(unittest.TestCase):
         # range check applies.
         defaults = self.root / "defaults"
         defaults.mkdir()
-        patcher = mock.patch.object(qc_config_schema, "QC_DEFAULTS_DIR", defaults)
+        patcher = mock.patch.object(L2_config_schema, "L2_DEFAULTS_DIR", defaults)
         patcher.start()
         self.addCleanup(patcher.stop)
 

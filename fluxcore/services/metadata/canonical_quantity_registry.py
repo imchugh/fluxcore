@@ -27,7 +27,7 @@ _VARIANCE_UNIT_MAP: dict[str, str] = {
 class CanonicalQuantityMetadata:
     """Registry metadata for one canonical quantity: units and naming.
 
-    Value ranges are deliberately not held here: configs/qc/_range_defaults.yml
+    Value ranges are deliberately not held here: configs/L2/_range_defaults.yml
     is the single source of range limits.
     """
 

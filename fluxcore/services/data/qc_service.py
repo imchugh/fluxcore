@@ -11,7 +11,7 @@ PyFluxPro's configobj/DataStructure/masked-array machinery.
 Every check function returns a boolean "bad" mask (True =
 fails this check), same length/index as its input — never a masked-and-filled
 series — so DependencyCheck can consume other checks' outputs uniformly, and
-all flag-combination policy stays in orchestration/qc_pipeline.py. The two
+all flag-combination policy stays in orchestration/L2_pipeline.py. The two
 corrections instead return (corrected series, mask of the records they
 changed).
 """
@@ -19,7 +19,7 @@ changed).
 import numpy as np
 import pandas as pd
 
-# mad_filter defaults, also the defaults of qc_config_schema.MADFilterSpec.
+# mad_filter defaults, also the defaults of L2_config_schema.MADFilterSpec.
 MAD_FSD_THRESHOLD = 12.0
 MAD_WINDOW_DAYS = 13
 MAD_ZFC = 5.5
@@ -85,7 +85,7 @@ def range_check(series: pd.Series, lower: float, upper: float) -> pd.Series:
     """Boolean mask, True where series < lower or series > upper.
 
     NaN comparisons are False by construction — already-missing values are
-    not additionally flagged here; qc_pipeline combines isnull() separately.
+    not additionally flagged here; L2_pipeline combines isnull() separately.
     """
     return (series < lower) | (series > upper)
 
@@ -238,7 +238,7 @@ def mad_filter(
         cidx[edge_idx[~fail_edge]] = 3
 
     bad = cidx != 3
-    bad[~np.isfinite(values)] = False  # missing handled separately by qc_pipeline
+    bad[~np.isfinite(values)] = False  # missing handled separately by L2_pipeline
     # The first and last records have no neighbour on one side, so the second
     # difference can't be formed and neither stage tests them. PyFluxPro's
     # cidx != 3 rule masks them anyway; we deliberately pass them instead --

@@ -2,7 +2,7 @@
 """SiteMetadata, SiteContext, and a strict file-based loader for SiteMetadata.
 
 SiteContext (SiteRuntimeConfig + SiteMetadata) is defined here, beside
-SiteMetadata, so that runtime_config_builder never has to import this module.
+SiteMetadata, so that L1_config_builder never has to import this module.
 
 build_site_metadata_from_file() is for callers without an adapter of their
 own: it validates a single-site metadata YAML strictly (raising on malformed
@@ -18,8 +18,8 @@ from datetime import datetime
 from pathlib import Path
 
 from fluxcore.infrastructure.file_io import read_yml
-from fluxcore.services.metadata.runtime_config_builder import SiteRuntimeConfig
-from fluxcore.services.metadata.site_config_schema import SiteMetadataSchema
+from fluxcore.services.metadata.L1_config_builder import SiteRuntimeConfig
+from fluxcore.services.metadata.L1_config_schema import SiteMetadataSchema
 
 logger = logging.getLogger(__name__)
 

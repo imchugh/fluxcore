@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
-"""Pydantic schema, loading, and validation for per-site L2 QC YAML configs.
+"""L2 site config: Pydantic schema, loading, validation and resolution (QC).
 
-Unlike site_config_schema.py, this module also assembles the contract object
-(SiteQCConfig): QC config content (canonical variable names and numeric
-thresholds) needs no network-specific resolution.
+L2 quality-controls each L1 variable on its own: it flags and masks values
+(PyFluxPro's flag codes, see domain.flags) by range checks, date exclusions,
+the loggers' own QC flags (flag_check), dependencies on other variables, and
+a MAD spike filter, and applies corrections (linear, absolute, wind-direction
+offset) that are written down here as transparent metadata rather than in
+code. L2 never combines sensors or calculates new quantities: that is L3.
+
+A site's file holds deltas over the shared defaults; resolution merges them
+field by field into the SiteQCConfig contract object. Unlike L1, the schema
+and the assembly share this module: QC config content (canonical variable
+names and numeric thresholds) needs no network-specific resolution.
 
 Where a site's own QC config file lives is the caller's concern
 (load_qc_config takes the directory explicitly). The shared, site-independent
-defaults tables (configs/qc/_range_defaults.yml, _dependency_defaults.yml)
+defaults tables (configs/L2/_range_defaults.yml, _dependency_defaults.yml)
 ship with the code: they change with it and apply to every site.
 """
 
@@ -29,7 +37,7 @@ from fluxcore.services.metadata.variable_name_parser import (
     parse_variable_name,
 )
 
-QC_DEFAULTS_DIR = CONFIG_PATH / "qc"
+L2_DEFAULTS_DIR = CONFIG_PATH / "L2"
 
 
 class RangeCheckSpec(BaseModel):
@@ -252,7 +260,7 @@ class SiteQCConfig:
         """Topologically sort configured variables by dependency_check edges.
 
         Dependencies that aren't themselves configured (no VariableQCSpec) are
-        not nodes in this graph — qc_pipeline.apply_qc resolves those directly
+        not nodes in this graph — L2_pipeline.apply_qc resolves those directly
         from isnull() rather than from an ordered flag. Raises ValueError on a
         cycle among configured variables.
         """
@@ -307,7 +315,7 @@ def load_qc_config(site_name: str, config_dir: Path | str) -> SiteQCConfig:
 
 
 def load_range_defaults(config_dir: Path | None = None) -> dict:
-    """Load the shared range_check defaults table (configs/qc/_range_defaults.yml).
+    """Load the shared range_check defaults table (configs/L2/_range_defaults.yml).
 
     No structural validation beyond plain YAML parsing -- this file is
     maintained in-repo, not per-site, so it doesn't need the same
@@ -316,7 +324,7 @@ def load_range_defaults(config_dir: Path | None = None) -> dict:
     StatisticType suffix (Av/Sd/Vr/...) -- see the file's own header comment
     for the full keying convention. Returns {} if the file doesn't exist.
     """
-    config_dir = config_dir or QC_DEFAULTS_DIR
+    config_dir = config_dir or L2_DEFAULTS_DIR
     file_path = Path(config_dir) / "_range_defaults.yml"
 
     if not file_path.exists():
@@ -376,7 +384,7 @@ def _is_wind_direction(name: str) -> bool:
 def load_dependency_defaults(
     config_dir: Path | None = None,
 ) -> dict[str, VariableQCSpec]:
-    """Load configs/qc/_dependency_defaults.yml.
+    """Load configs/L2/_dependency_defaults.yml.
 
     Network-wide default dependency_check (and, where needed, range_check)
     patterns keyed by exact L1 output variable name.
@@ -389,7 +397,7 @@ def load_dependency_defaults(
     sites) -- resolve_qc_config existence-gates each entry against a site's
     real data at merge time. Returns {} if the file doesn't exist.
     """
-    config_dir = config_dir or QC_DEFAULTS_DIR
+    config_dir = config_dir or L2_DEFAULTS_DIR
     file_path = Path(config_dir) / "_dependency_defaults.yml"
 
     if not file_path.exists():

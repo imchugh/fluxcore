@@ -760,7 +760,7 @@ def _apply_calculated_inputs(
     stitched and in canonical units, which is what the registered
     calculation for the variable's quantity takes. The period is the
     input's begin/end (inclusive, open-ended when None); the variable's
-    other inputs never overlap it (site_config_schema rejects that). A
+    other inputs never overlap it (L1_config_schema rejects that). A
     variable with no measured input in this read gets its column here.
     """
     calculated = [s for s in specs_by_alias.values() if s.calculate_from]

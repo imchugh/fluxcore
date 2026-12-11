@@ -13,11 +13,11 @@
 # quantities (Fco2, Fh, Fe) and a few others carry no suffix. Check the L1
 # store's own variable list (xr.open_zarr(...).data_vars) if unsure — a name
 # that doesn't match one raises at build/update time rather than being
-# silently skipped (services/metadata/qc_config_schema.validate_qc_config_variables).
+# silently skipped (services/metadata/L2_config_schema.validate_qc_config_variables).
 #
 # Every check block below is optional and independent — configure only the
 # checks a given variable actually needs. See services/metadata/
-# qc_config_schema.py for the full validation rules, and services/data/
+# L2_config_schema.py for the full validation rules, and services/data/
 # qc_service.py for what each check actually does.
 
 # --- range_check ---

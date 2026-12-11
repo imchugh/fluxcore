@@ -1,4 +1,4 @@
-"""Tests for services/metadata/qc_config_schema.py."""
+"""Tests for services/metadata/L2_config_schema.py."""
 
 import tempfile
 import unittest
@@ -9,7 +9,7 @@ import pandas as pd
 import xarray as xr
 from pydantic import ValidationError
 
-from fluxcore.services.metadata import qc_config_schema
+from fluxcore.services.metadata import L2_config_schema
 
 VALID_YAML = """\
 site: TestSite
@@ -44,7 +44,7 @@ class QCConfigStructureTestCase(unittest.TestCase):
 
     def test_valid_yaml_round_trips(self):
         self._write("TestSite.yml", VALID_YAML)
-        cfg = qc_config_schema.load_qc_config("TestSite", config_dir=self.config_dir)
+        cfg = L2_config_schema.load_qc_config("TestSite", config_dir=self.config_dir)
         self.assertEqual(cfg.site_name, "TestSite")
         self.assertIn("Ta_Av", cfg.variables)
         self.assertEqual(cfg.variables["Ta_Av"].range_check.lower, -10)
@@ -53,11 +53,11 @@ class QCConfigStructureTestCase(unittest.TestCase):
     def test_site_mismatch_raises(self):
         self._write("TestSite.yml", VALID_YAML.replace("site: TestSite", "site: Other"))
         with self.assertRaises(ValueError):
-            qc_config_schema.load_qc_config("TestSite", config_dir=self.config_dir)
+            L2_config_schema.load_qc_config("TestSite", config_dir=self.config_dir)
 
     def test_bare_variables_is_empty_config(self):
         self._write("TestSite.yml", "site: TestSite\nvariables:\n")
-        cfg = qc_config_schema.load_qc_config("TestSite", config_dir=self.config_dir)
+        cfg = L2_config_schema.load_qc_config("TestSite", config_dir=self.config_dir)
         self.assertEqual(cfg.variables, {})
 
     def test_flat_variables_rejected(self):
@@ -66,20 +66,20 @@ class QCConfigStructureTestCase(unittest.TestCase):
             "Flat.yml", "Ta_Av:\n  range_check: {lower: -10, upper: 50}\n"
         )
         with self.assertRaises(ValidationError):
-            qc_config_schema.validate_qc_config_structure(path)
+            L2_config_schema.validate_qc_config_structure(path)
 
     def test_paths_section_accepted_and_strict(self):
         path = self._write(
             "P.yml", "site: TestSite\npaths: {l1_dir: out, output_dir: out}\n"
         )
-        schema = qc_config_schema.validate_qc_config_structure(path)
+        schema = L2_config_schema.validate_qc_config_structure(path)
         self.assertEqual(schema.paths.l1_dir, "out")
         path = self._write("P2.yml", "site: TestSite\npaths: {l1: out}\n")
         with self.assertRaises(ValidationError):
-            qc_config_schema.validate_qc_config_structure(path)
+            L2_config_schema.validate_qc_config_structure(path)
 
     def test_missing_file_returns_empty_config(self):
-        cfg = qc_config_schema.load_qc_config("NoSuchSite", config_dir=self.config_dir)
+        cfg = L2_config_schema.load_qc_config("NoSuchSite", config_dir=self.config_dir)
         self.assertEqual(cfg.variables, {})
 
     def test_bad_range_order_raises(self):
@@ -87,14 +87,14 @@ class QCConfigStructureTestCase(unittest.TestCase):
             "Bad.yml", _site_yaml("Ta_Av:\n  range_check: {lower: 50, upper: -10}")
         )
         with self.assertRaises(ValidationError):
-            qc_config_schema.validate_qc_config_structure(path)
+            L2_config_schema.validate_qc_config_structure(path)
 
     def test_unknown_key_rejected(self):
         path = self._write(
             "Bad2.yml", _site_yaml("Ta_Av:\n  rangecheck: {lower: -10, upper: 50}")
         )
         with self.assertRaises(ValidationError):
-            qc_config_schema.validate_qc_config_structure(path)
+            L2_config_schema.validate_qc_config_structure(path)
 
 
 class RangeDefaultsTestCase(unittest.TestCase):
@@ -104,22 +104,22 @@ class RangeDefaultsTestCase(unittest.TestCase):
         self.config_dir = Path(self._tmp_dir.name)
 
     def test_missing_file_returns_empty_dict(self):
-        result = qc_config_schema.load_range_defaults(config_dir=self.config_dir)
+        result = L2_config_schema.load_range_defaults(config_dir=self.config_dir)
         self.assertEqual(result, {})
 
     def test_flat_and_nested_entries_load(self):
         (self.config_dir / "_range_defaults.yml").write_text(
             "Fco2: [-50, 30]\nTa:\n  Av: [-10, 50]\n  Sd: [0, 5]\n"
         )
-        result = qc_config_schema.load_range_defaults(config_dir=self.config_dir)
+        result = L2_config_schema.load_range_defaults(config_dir=self.config_dir)
         self.assertEqual(result["Fco2"], [-50, 30])
         self.assertEqual(result["Ta"]["Av"], [-10, 50])
 
     def test_real_repo_range_defaults_file_loads(self):
         # Regression guard for the actual hand-maintained
-        # configs/qc/_range_defaults.yml -- catches YAML/duplicate-key
+        # configs/L2/_range_defaults.yml -- catches YAML/duplicate-key
         # errors without needing to know its exact contents.
-        result = qc_config_schema.load_range_defaults()
+        result = L2_config_schema.load_range_defaults()
         self.assertIn("Fco2", result)
         self.assertIn("Diag", result)
         self.assertIsInstance(result["Diag"], dict)
@@ -127,19 +127,19 @@ class RangeDefaultsTestCase(unittest.TestCase):
 
 class ValidateVariablesTestCase(unittest.TestCase):
     def test_raises_for_all_unresolved_names(self):
-        cfg = qc_config_schema.SiteQCConfig(
+        cfg = L2_config_schema.SiteQCConfig(
             site_name="TestSite",
             variables={
-                "Fco2": qc_config_schema.VariableQCSpec(
+                "Fco2": L2_config_schema.VariableQCSpec(
                     dependency_check=["Ux", "MissingDep"],
-                    mad_filter=qc_config_schema.MADFilterSpec(
+                    mad_filter=L2_config_schema.MADFilterSpec(
                         reference_var="MissingRef"
                     ),
                 ),
             },
         )
         with self.assertRaises(ValueError) as ctx:
-            qc_config_schema.validate_qc_config_variables(
+            L2_config_schema.validate_qc_config_variables(
                 cfg, available_variables={"Ux"}
             )
         msg = str(ctx.exception)
@@ -148,15 +148,15 @@ class ValidateVariablesTestCase(unittest.TestCase):
         self.assertIn("MissingRef", msg)
 
     def test_passes_when_all_present(self):
-        cfg = qc_config_schema.SiteQCConfig(
+        cfg = L2_config_schema.SiteQCConfig(
             site_name="TestSite",
             variables={
-                "Ta_Av": qc_config_schema.VariableQCSpec(
-                    range_check=qc_config_schema.RangeCheckSpec(lower=-10, upper=50)
+                "Ta_Av": L2_config_schema.VariableQCSpec(
+                    range_check=L2_config_schema.RangeCheckSpec(lower=-10, upper=50)
                 ),
             },
         )
-        qc_config_schema.validate_qc_config_variables(
+        L2_config_schema.validate_qc_config_variables(
             cfg, available_variables={"Ta_Av"}
         )
 
@@ -172,7 +172,7 @@ class ResolveDefaultRangeTestCase(unittest.TestCase):
         }
 
     def _resolve(self, name, suffix=None):
-        return qc_config_schema.resolve_default_range(name, suffix, self.defaults)
+        return L2_config_schema.resolve_default_range(name, suffix, self.defaults)
 
     def test_flat_quantity(self):
         self.assertEqual(self._resolve("Fco2"), (-50, 30))
@@ -198,10 +198,10 @@ class ResolveDefaultRangeTestCase(unittest.TestCase):
 
     def test_station_pressure_default_follows_elevation(self):
         defaults = {"ps": {"standard_pressure_pm": 10}}
-        sea = qc_config_schema.resolve_default_range("ps", None, defaults, elevation=0)
+        sea = L2_config_schema.resolve_default_range("ps", None, defaults, elevation=0)
         self.assertAlmostEqual(sea[0], 91.325, places=3)
         self.assertAlmostEqual(sea[1], 111.325, places=3)
-        high = qc_config_schema.resolve_default_range(
+        high = L2_config_schema.resolve_default_range(
             "ps", None, defaults, elevation=1650
         )
         # ISA pressure at 1650 m is 83.0 kPa
@@ -210,26 +210,26 @@ class ResolveDefaultRangeTestCase(unittest.TestCase):
 
     def test_station_pressure_default_needs_an_elevation(self):
         defaults = {"ps": {"standard_pressure_pm": 10}}
-        self.assertIsNone(qc_config_schema.resolve_default_range("ps", None, defaults))
+        self.assertIsNone(L2_config_schema.resolve_default_range("ps", None, defaults))
 
     def test_lookup_wrapper_reads_elevation_off_dataset_attrs(self):
         defaults = {"ps": {"standard_pressure_pm": 10}}
         ds = _resolve_ds(["ps"])
         ds.attrs["elevation"] = 1650.0
-        lo, hi = qc_config_schema.lookup_default_range(ds, "ps", defaults)
+        lo, hi = L2_config_schema.lookup_default_range(ds, "ps", defaults)
         self.assertAlmostEqual((lo + hi) / 2, 83.0, delta=0.1)
         del ds.attrs["elevation"]
-        self.assertIsNone(qc_config_schema.lookup_default_range(ds, "ps", defaults))
+        self.assertIsNone(L2_config_schema.lookup_default_range(ds, "ps", defaults))
 
     def test_real_ps_default_is_elevation_derived(self):
-        real = qc_config_schema.load_range_defaults()
+        real = L2_config_schema.load_range_defaults()
         self.assertEqual(real["ps"], {"standard_pressure_pm": 10})
 
     def test_lookup_wrapper_reads_statistic_off_dataset_attrs(self):
         ds = _resolve_ds(["Ta_Av"])
         ds["Ta_Av"].attrs["statistic_type"] = "average"
         self.assertEqual(
-            qc_config_schema.lookup_default_range(ds, "Ta_Av", self.defaults),
+            L2_config_schema.lookup_default_range(ds, "Ta_Av", self.defaults),
             (-10, 50),
         )
 
@@ -244,7 +244,7 @@ class FlagCheckSchemaTestCase(unittest.TestCase):
         self.path.write_text(
             _site_yaml("Fco2:\n  flag_check: {source: [Fco2_QC], reject: [8, 9]}")
         )
-        cfg = qc_config_schema.validate_qc_config_structure(self.path)
+        cfg = L2_config_schema.validate_qc_config_structure(self.path)
         spec = cfg.variables["Fco2"].flag_check
         self.assertEqual(spec.source, ["Fco2_QC"])
         self.assertEqual(spec.reject, [8.0, 9.0])
@@ -253,32 +253,32 @@ class FlagCheckSchemaTestCase(unittest.TestCase):
         for body in ("source: [], reject: [9]", "source: [Fco2_QC], reject: []"):
             self.path.write_text(_site_yaml(f"Fco2:\n  flag_check: {{{body}}}"))
             with self.assertRaises(ValidationError):
-                qc_config_schema.validate_qc_config_structure(self.path)
+                L2_config_schema.validate_qc_config_structure(self.path)
 
     def test_missing_source_variable_fails_strict_validation(self):
-        cfg = qc_config_schema.SiteQCConfig(
+        cfg = L2_config_schema.SiteQCConfig(
             site_name="TestSite",
             variables={
-                "Fco2": qc_config_schema.VariableQCSpec(
-                    flag_check=qc_config_schema.FlagCheckSpec(
+                "Fco2": L2_config_schema.VariableQCSpec(
+                    flag_check=L2_config_schema.FlagCheckSpec(
                         source=["Fco2_QC"], reject=[9]
                     )
                 ),
             },
         )
         with self.assertRaises(ValueError) as ctx:
-            qc_config_schema.validate_qc_config_variables(cfg, {"Fco2"})
+            L2_config_schema.validate_qc_config_variables(cfg, {"Fco2"})
         self.assertIn("Fco2_QC", str(ctx.exception))
 
 
 class DependencyGraphOrderTestCase(unittest.TestCase):
     def test_topological_order(self):
-        cfg = qc_config_schema.SiteQCConfig(
+        cfg = L2_config_schema.SiteQCConfig(
             site_name="TestSite",
             variables={
-                "A": qc_config_schema.VariableQCSpec(dependency_check=["B"]),
-                "B": qc_config_schema.VariableQCSpec(dependency_check=["C"]),
-                "C": qc_config_schema.VariableQCSpec(),
+                "A": L2_config_schema.VariableQCSpec(dependency_check=["B"]),
+                "B": L2_config_schema.VariableQCSpec(dependency_check=["C"]),
+                "C": L2_config_schema.VariableQCSpec(),
             },
         )
         order = cfg.dependency_graph_order()
@@ -286,11 +286,11 @@ class DependencyGraphOrderTestCase(unittest.TestCase):
         self.assertLess(order.index("B"), order.index("A"))
 
     def test_cycle_raises(self):
-        cfg = qc_config_schema.SiteQCConfig(
+        cfg = L2_config_schema.SiteQCConfig(
             site_name="TestSite",
             variables={
-                "A": qc_config_schema.VariableQCSpec(dependency_check=["B"]),
-                "B": qc_config_schema.VariableQCSpec(dependency_check=["A"]),
+                "A": L2_config_schema.VariableQCSpec(dependency_check=["B"]),
+                "B": L2_config_schema.VariableQCSpec(dependency_check=["A"]),
             },
         )
         with self.assertRaises(ValueError):
@@ -304,7 +304,7 @@ class DependencyDefaultsTestCase(unittest.TestCase):
         self.config_dir = Path(self._tmp_dir.name)
 
     def test_missing_file_returns_empty_dict(self):
-        result = qc_config_schema.load_dependency_defaults(config_dir=self.config_dir)
+        result = L2_config_schema.load_dependency_defaults(config_dir=self.config_dir)
         self.assertEqual(result, {})
 
     def test_valid_file_loads(self):
@@ -312,7 +312,7 @@ class DependencyDefaultsTestCase(unittest.TestCase):
             "Diag_SONIC:\n  range_check: {lower: 0, upper: 500}\n"
             "UxA:\n  dependency_check: [Diag_SONIC]\n"
         )
-        result = qc_config_schema.load_dependency_defaults(config_dir=self.config_dir)
+        result = L2_config_schema.load_dependency_defaults(config_dir=self.config_dir)
         self.assertEqual(result["Diag_SONIC"].range_check.upper, 500)
         self.assertEqual(result["UxA"].dependency_check, ["Diag_SONIC"])
 
@@ -321,12 +321,12 @@ class DependencyDefaultsTestCase(unittest.TestCase):
             "UxA:\n  bogus_check: [1, 2]\n"
         )
         with self.assertRaises(ValidationError):
-            qc_config_schema.load_dependency_defaults(config_dir=self.config_dir)
+            L2_config_schema.load_dependency_defaults(config_dir=self.config_dir)
 
     def test_real_repo_dependency_defaults_file_loads(self):
         # Regression guard for the actual hand-maintained
-        # configs/qc/_dependency_defaults.yml.
-        result = qc_config_schema.load_dependency_defaults()
+        # configs/L2/_dependency_defaults.yml.
+        result = L2_config_schema.load_dependency_defaults()
         self.assertIn("UxA", result)
         self.assertIn("AH_IRGA_Av", result)
         # Only dependency checks live here: no numeric bounds, and no
@@ -348,89 +348,89 @@ def _resolve_ds(var_names):
 class ResolveQCConfigTestCase(unittest.TestCase):
     def test_default_dependency_check_added_when_site_silent(self):
         ds = _resolve_ds(["Fco2", "Diag_SONIC"])
-        site_config = qc_config_schema.SiteQCConfig(site_name="Test", variables={})
+        site_config = L2_config_schema.SiteQCConfig(site_name="Test", variables={})
         defaults = {
-            "Fco2": qc_config_schema.VariableQCSpec(dependency_check=["Diag_SONIC"]),
+            "Fco2": L2_config_schema.VariableQCSpec(dependency_check=["Diag_SONIC"]),
         }
-        merged = qc_config_schema.resolve_qc_config(site_config, defaults, {}, ds)
+        merged = L2_config_schema.resolve_qc_config(site_config, defaults, {}, ds)
         self.assertEqual(merged.variables["Fco2"].dependency_check, ["Diag_SONIC"])
 
     def test_site_range_check_kept_default_dependency_check_still_added(self):
         ds = _resolve_ds(["Fco2", "Diag_SONIC"])
-        site_config = qc_config_schema.SiteQCConfig(
+        site_config = L2_config_schema.SiteQCConfig(
             site_name="Test",
             variables={
-                "Fco2": qc_config_schema.VariableQCSpec(
-                    range_check=qc_config_schema.RangeCheckSpec(lower=-10, upper=10)
+                "Fco2": L2_config_schema.VariableQCSpec(
+                    range_check=L2_config_schema.RangeCheckSpec(lower=-10, upper=10)
                 ),
             },
         )
         defaults = {
-            "Fco2": qc_config_schema.VariableQCSpec(dependency_check=["Diag_SONIC"]),
+            "Fco2": L2_config_schema.VariableQCSpec(dependency_check=["Diag_SONIC"]),
         }
-        merged = qc_config_schema.resolve_qc_config(site_config, defaults, {}, ds)
+        merged = L2_config_schema.resolve_qc_config(site_config, defaults, {}, ds)
         self.assertEqual(merged.variables["Fco2"].range_check.lower, -10)
         self.assertEqual(merged.variables["Fco2"].dependency_check, ["Diag_SONIC"])
 
     def test_site_dependency_check_kept_range_default_still_added(self):
         ds = _resolve_ds(["Fco2"])
-        site_config = qc_config_schema.SiteQCConfig(
+        site_config = L2_config_schema.SiteQCConfig(
             site_name="Test",
             variables={
-                "Fco2": qc_config_schema.VariableQCSpec(dependency_check=["Something"]),
+                "Fco2": L2_config_schema.VariableQCSpec(dependency_check=["Something"]),
             },
         )
         range_defaults = {"Fco2": [-50, 30]}
-        merged = qc_config_schema.resolve_qc_config(site_config, {}, range_defaults, ds)
+        merged = L2_config_schema.resolve_qc_config(site_config, {}, range_defaults, ds)
         self.assertEqual(merged.variables["Fco2"].dependency_check, ["Something"])
         self.assertEqual(merged.variables["Fco2"].range_check.lower, -50)
         self.assertEqual(merged.variables["Fco2"].range_check.upper, 30)
 
     def test_average_ah_depends_on_its_own_ta_and_rh(self):
         ds = _resolve_ds(["AH_2m", "Ta_2m", "RH_2m", "Ta_4m", "AH_IRGA_Av"])
-        site_config = qc_config_schema.SiteQCConfig(site_name="Test", variables={})
-        merged = qc_config_schema.resolve_qc_config(site_config, {}, {}, ds)
+        site_config = L2_config_schema.SiteQCConfig(site_name="Test", variables={})
+        merged = L2_config_schema.resolve_qc_config(site_config, {}, {}, ds)
         self.assertEqual(merged.variables["AH_2m"].dependency_check, ["Ta_2m", "RH_2m"])
         # No Ta_IRGA/RH_IRGA companions: nothing attaches.
         self.assertNotIn("AH_IRGA_Av", merged.variables)
 
     def test_ah_humidity_dependency_is_existence_gated(self):
         ds = _resolve_ds(["AH_36m", "Ta_36m"])
-        site_config = qc_config_schema.SiteQCConfig(site_name="Test", variables={})
-        merged = qc_config_schema.resolve_qc_config(site_config, {}, {}, ds)
+        site_config = L2_config_schema.SiteQCConfig(site_name="Test", variables={})
+        merged = L2_config_schema.resolve_qc_config(site_config, {}, {}, ds)
         self.assertEqual(merged.variables["AH_36m"].dependency_check, ["Ta_36m"])
 
     def test_site_and_default_dependency_override_the_humidity_rule(self):
         ds = _resolve_ds(["AH_2m", "Ta_2m", "RH_2m", "Diag_SONIC"])
-        site_config = qc_config_schema.SiteQCConfig(
+        site_config = L2_config_schema.SiteQCConfig(
             site_name="Test",
             variables={
-                "AH_2m": qc_config_schema.VariableQCSpec(
+                "AH_2m": L2_config_schema.VariableQCSpec(
                     dependency_check=["Diag_SONIC"]
                 )
             },
         )
-        merged = qc_config_schema.resolve_qc_config(site_config, {}, {}, ds)
+        merged = L2_config_schema.resolve_qc_config(site_config, {}, {}, ds)
         self.assertEqual(merged.variables["AH_2m"].dependency_check, ["Diag_SONIC"])
 
     def test_default_entry_dropped_when_own_variable_absent(self):
         ds = _resolve_ds(["Ta_Av"])
-        site_config = qc_config_schema.SiteQCConfig(site_name="Test", variables={})
+        site_config = L2_config_schema.SiteQCConfig(site_name="Test", variables={})
         defaults = {
-            "Fco2": qc_config_schema.VariableQCSpec(dependency_check=["Diag_SONIC"]),
+            "Fco2": L2_config_schema.VariableQCSpec(dependency_check=["Diag_SONIC"]),
         }
-        merged = qc_config_schema.resolve_qc_config(site_config, defaults, {}, ds)
+        merged = L2_config_schema.resolve_qc_config(site_config, defaults, {}, ds)
         self.assertNotIn("Fco2", merged.variables)
 
     def test_unavailable_dependency_source_dropped_individually(self):
         ds = _resolve_ds(["Fco2", "SigCO2_IRGA"])
-        site_config = qc_config_schema.SiteQCConfig(site_name="Test", variables={})
+        site_config = L2_config_schema.SiteQCConfig(site_name="Test", variables={})
         defaults = {
-            "Fco2": qc_config_schema.VariableQCSpec(
+            "Fco2": L2_config_schema.VariableQCSpec(
                 dependency_check=["Diag_SONIC", "SigCO2_IRGA"]
             ),
         }
-        merged = qc_config_schema.resolve_qc_config(site_config, defaults, {}, ds)
+        merged = L2_config_schema.resolve_qc_config(site_config, defaults, {}, ds)
         self.assertEqual(merged.variables["Fco2"].dependency_check, ["SigCO2_IRGA"])
 
     def test_all_dependency_sources_unavailable_collapses_whole_entry(self):
@@ -438,23 +438,23 @@ class ResolveQCConfigTestCase(unittest.TestCase):
         # every one of its default conditionals is absent, and there's no
         # range default either -- the variable should end up untouched.
         ds = _resolve_ds(["Fco2"])
-        site_config = qc_config_schema.SiteQCConfig(site_name="Test", variables={})
+        site_config = L2_config_schema.SiteQCConfig(site_name="Test", variables={})
         defaults = {
-            "Fco2": qc_config_schema.VariableQCSpec(
+            "Fco2": L2_config_schema.VariableQCSpec(
                 dependency_check=["Diag_SONIC", "Uz_SONIC_Sd"]
             ),
         }
-        merged = qc_config_schema.resolve_qc_config(site_config, defaults, {}, ds)
+        merged = L2_config_schema.resolve_qc_config(site_config, defaults, {}, ds)
         self.assertNotIn("Fco2", merged.variables)
 
     def test_all_sources_unavailable_but_range_default_still_applies(self):
         ds = _resolve_ds(["Fco2"])
-        site_config = qc_config_schema.SiteQCConfig(site_name="Test", variables={})
+        site_config = L2_config_schema.SiteQCConfig(site_name="Test", variables={})
         defaults = {
-            "Fco2": qc_config_schema.VariableQCSpec(dependency_check=["Diag_SONIC"]),
+            "Fco2": L2_config_schema.VariableQCSpec(dependency_check=["Diag_SONIC"]),
         }
         range_defaults = {"Fco2": [-50, 30]}
-        merged = qc_config_schema.resolve_qc_config(
+        merged = L2_config_schema.resolve_qc_config(
             site_config, defaults, range_defaults, ds
         )
         self.assertIn("Fco2", merged.variables)
@@ -465,19 +465,19 @@ class ResolveQCConfigTestCase(unittest.TestCase):
         # e.g. Diag_SONIC/Fco2_QC -- no _range_defaults.yml quantity entry;
         # the bound comes from the dependency_defaults entry itself.
         ds = _resolve_ds(["Fco2_QC"])
-        site_config = qc_config_schema.SiteQCConfig(site_name="Test", variables={})
+        site_config = L2_config_schema.SiteQCConfig(site_name="Test", variables={})
         defaults = {
-            "Fco2_QC": qc_config_schema.VariableQCSpec(
-                range_check=qc_config_schema.RangeCheckSpec(lower=-0.5, upper=1.5)
+            "Fco2_QC": L2_config_schema.VariableQCSpec(
+                range_check=L2_config_schema.RangeCheckSpec(lower=-0.5, upper=1.5)
             ),
         }
-        merged = qc_config_schema.resolve_qc_config(site_config, defaults, {}, ds)
+        merged = L2_config_schema.resolve_qc_config(site_config, defaults, {}, ds)
         self.assertEqual(merged.variables["Fco2_QC"].range_check.lower, -0.5)
 
     def test_qcflag_and_crs_excluded_from_merge(self):
         ds = _resolve_ds(["Fco2", "Fco2_QCFlag", "crs"])
-        site_config = qc_config_schema.SiteQCConfig(site_name="Test", variables={})
-        merged = qc_config_schema.resolve_qc_config(site_config, {}, {}, ds)
+        site_config = L2_config_schema.SiteQCConfig(site_name="Test", variables={})
+        merged = L2_config_schema.resolve_qc_config(site_config, {}, {}, ds)
         self.assertNotIn("Fco2_QCFlag", merged.variables)
         self.assertNotIn("crs", merged.variables)
 
@@ -485,17 +485,17 @@ class ResolveQCConfigTestCase(unittest.TestCase):
         # Fco2_QC parses as quantity Fco2, so without gate-only handling it
         # would wrongly receive the flux range default.
         ds = _resolve_ds(["Fco2", "Fco2_QC"])
-        site_config = qc_config_schema.SiteQCConfig(
+        site_config = L2_config_schema.SiteQCConfig(
             site_name="Test",
             variables={
-                "Fco2": qc_config_schema.VariableQCSpec(
-                    flag_check=qc_config_schema.FlagCheckSpec(
+                "Fco2": L2_config_schema.VariableQCSpec(
+                    flag_check=L2_config_schema.FlagCheckSpec(
                         source=["Fco2_QC"], reject=[8, 9]
                     )
                 ),
             },
         )
-        merged = qc_config_schema.resolve_qc_config(
+        merged = L2_config_schema.resolve_qc_config(
             site_config, {}, {"Fco2": [-50, 30]}, ds
         )
         self.assertEqual(merged.variables["Fco2"].flag_check.reject, [8.0, 9.0])
@@ -507,8 +507,8 @@ class ResolveQCConfigTestCase(unittest.TestCase):
         # yet configured) -- not caught by the flag_sources exclusion, so this
         # relies on resolve_default_range itself recognising the QC suffix.
         ds = _resolve_ds(["Fh", "Fh_QC"])
-        site_config = qc_config_schema.SiteQCConfig(site_name="Test", variables={})
-        merged = qc_config_schema.resolve_qc_config(
+        site_config = L2_config_schema.SiteQCConfig(site_name="Test", variables={})
+        merged = L2_config_schema.resolve_qc_config(
             site_config, {}, {"Fh": [-100, 600]}, ds
         )
         self.assertIsNone(merged.variables.get("Fh_QC"))
@@ -516,15 +516,15 @@ class ResolveQCConfigTestCase(unittest.TestCase):
     def test_site_range_still_overrides_elevation_derived_default(self):
         ds = _resolve_ds(["ps"])
         ds.attrs["elevation"] = 1650.0
-        site_config = qc_config_schema.SiteQCConfig(
+        site_config = L2_config_schema.SiteQCConfig(
             site_name="Test",
             variables={
-                "ps": qc_config_schema.VariableQCSpec(
-                    range_check=qc_config_schema.RangeCheckSpec(lower=60, upper=70)
+                "ps": L2_config_schema.VariableQCSpec(
+                    range_check=L2_config_schema.RangeCheckSpec(lower=60, upper=70)
                 ),
             },
         )
-        merged = qc_config_schema.resolve_qc_config(
+        merged = L2_config_schema.resolve_qc_config(
             site_config, {}, {"ps": {"standard_pressure_pm": 10}}, ds
         )
         self.assertEqual(merged.variables["ps"].range_check.lower, 60)
@@ -532,8 +532,8 @@ class ResolveQCConfigTestCase(unittest.TestCase):
     def test_elevation_derived_default_applies_when_site_is_silent(self):
         ds = _resolve_ds(["ps"])
         ds.attrs["elevation"] = 1650.0
-        merged = qc_config_schema.resolve_qc_config(
-            qc_config_schema.SiteQCConfig(site_name="Test", variables={}),
+        merged = L2_config_schema.resolve_qc_config(
+            L2_config_schema.SiteQCConfig(site_name="Test", variables={}),
             {},
             {"ps": {"standard_pressure_pm": 10}},
             ds,
@@ -544,14 +544,14 @@ class ResolveQCConfigTestCase(unittest.TestCase):
 
     def test_untouched_variable_omitted_from_result(self):
         ds = _resolve_ds(["SomeRandomVar"])
-        site_config = qc_config_schema.SiteQCConfig(site_name="Test", variables={})
-        merged = qc_config_schema.resolve_qc_config(site_config, {}, {}, ds)
+        site_config = L2_config_schema.SiteQCConfig(site_name="Test", variables={})
+        merged = L2_config_schema.resolve_qc_config(site_config, {}, {}, ds)
         self.assertEqual(merged.variables, {})
 
 
 class CorrectionSchemaTestCase(unittest.TestCase):
     def _spec(self, **fields):
-        return qc_config_schema.VariableQCSpec.model_validate(fields)
+        return L2_config_schema.VariableQCSpec.model_validate(fields)
 
     def test_open_ended_windows_parse(self):
         spec = self._spec(
@@ -585,15 +585,15 @@ class CorrectionSchemaTestCase(unittest.TestCase):
 
     def test_comment_alone_configures_nothing(self):
         ds = _resolve_ds(["SomeRandomVar"])
-        site_config = qc_config_schema.SiteQCConfig(
+        site_config = L2_config_schema.SiteQCConfig(
             site_name="Test", variables={"SomeRandomVar": self._spec(comment="note")}
         )
-        merged = qc_config_schema.resolve_qc_config(site_config, {}, {}, ds)
+        merged = L2_config_schema.resolve_qc_config(site_config, {}, {}, ds)
         self.assertEqual(merged.variables, {})
 
     def test_resolve_keeps_comments(self):
         ds = _resolve_ds(["Fco2"])
-        site_config = qc_config_schema.SiteQCConfig(
+        site_config = L2_config_schema.SiteQCConfig(
             site_name="Test",
             variables={
                 "Fco2": self._spec(
@@ -601,7 +601,7 @@ class CorrectionSchemaTestCase(unittest.TestCase):
                 )
             },
         )
-        merged = qc_config_schema.resolve_qc_config(site_config, {}, {}, ds)
+        merged = L2_config_schema.resolve_qc_config(site_config, {}, {}, ds)
         self.assertEqual(merged.variables["Fco2"].comment, "why")
         self.assertEqual(merged.variables["Fco2"].absolute[0].comment, "x")
 
@@ -617,27 +617,27 @@ class CorrectionSchemaTestCase(unittest.TestCase):
 
     def test_wd_offset_only_for_wind_direction(self):
         for name in ("Ta_Av", "Wd_SONIC_Sd"):
-            cfg = qc_config_schema.SiteQCConfig(
+            cfg = L2_config_schema.SiteQCConfig(
                 site_name="TestSite",
                 variables={name: self._spec(wd_offset=[{"offset": 10}])},
             )
             with self.assertRaises(ValueError) as ctx:
-                qc_config_schema.validate_qc_config_variables(cfg, {name})
+                L2_config_schema.validate_qc_config_variables(cfg, {name})
             self.assertIn("wd_offset", str(ctx.exception))
 
-        cfg = qc_config_schema.SiteQCConfig(
+        cfg = L2_config_schema.SiteQCConfig(
             site_name="TestSite",
             variables={"Wd_SONIC_Av": self._spec(wd_offset=[{"offset": 10}])},
         )
-        qc_config_schema.validate_qc_config_variables(cfg, {"Wd_SONIC_Av"})
+        L2_config_schema.validate_qc_config_variables(cfg, {"Wd_SONIC_Av"})
 
     def test_resolve_carries_a_correction_only_entry(self):
         ds = _resolve_ds(["Fco2"])
-        site_config = qc_config_schema.SiteQCConfig(
+        site_config = L2_config_schema.SiteQCConfig(
             site_name="Test",
             variables={"Fco2": self._spec(linear=[{"slope": 1.1}])},
         )
-        merged = qc_config_schema.resolve_qc_config(site_config, {}, {}, ds)
+        merged = L2_config_schema.resolve_qc_config(site_config, {}, {}, ds)
         self.assertEqual(merged.variables["Fco2"].linear[0].slope, 1.1)
 
 
