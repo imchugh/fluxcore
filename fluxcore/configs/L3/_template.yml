@@ -66,3 +66,9 @@ series:
   Ts_0.1m:
     average: [Ts_0.1ma, Ts_0.1mb]
     comment: a profile-depth average, kept as its own series
+
+# Range-check bounds for values L3 calculates (Fco2, Fe, Fh, Fm, ustar, Fg,
+# Ta_SONIC_Av, CO2_IRGA_Av, Fa, ET, L), over _L3_defaults.yml's and the L2 range
+# defaults. Merged series can't appear: they are checked at L2. Optional.
+range_check:
+  Fg: {lower: -350, upper: 450}

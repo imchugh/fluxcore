@@ -18,6 +18,13 @@ reporting), and calculates the CO2 dry mole fraction with the Ta sources its
 `co2` entry lists, first available wins. A site with no `co2` entry gets no
 calculated CO2 (a logged CO2 mole fraction passes through).
 
+L3 range-checks only the values it calculates: the fluxes it calculates, Ta
+from the sonic, the CO2 mole fraction, storage-corrected Fg, and Fa, ET and
+L. Each value is checked as it is made, so later steps never see a rejected
+one. A merged or averaged series passes through as L2 left it, already
+checked against the site's L2 ranges. Bounds: the site's `range_check`, then
+the defaults file's, then the L2 range defaults.
+
 Soil arrays have no default. Each names one heat flux plate and the Ts and Sws
 sensors that go with it (each an ordered list: the first reporting sensor
 wins, so another array's sensor can stand in for a missing or failed one).
@@ -58,6 +65,11 @@ from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from fluxcore.domain.constants import CONFIG_PATH
 from fluxcore.infrastructure.file_io import read_yml
+from fluxcore.services.metadata.L2_config_schema import (
+    RangeCheckSpec,
+    load_range_defaults,
+    resolve_default_range,
+)
 from fluxcore.services.metadata.variable_name_parser import (
     VariableNameParseError,
     parse_variable_name,
@@ -72,6 +84,10 @@ FLUX_QUANTITIES = ("Fco2", "Fe", "Fh", "Fm", "ustar")
 SOIL_QUANTITIES = ("Ts", "Sws", "Fg")
 # Series L3 calculates itself, keyed to the L2 variable each needs.
 L3_CALCULATED = {"Ta_SONIC_Av": "Tv_SONIC_Av", "CO2_IRGA_Av": "CO2c_IRGA_Av"}
+# The outputs L3 calculates, and so range-checks.
+CHECKED_OUTPUTS = (
+    *FLUX_QUANTITIES, "Fg", "Ta_SONIC_Av", "CO2_IRGA_Av", "Fa", "ET", "L",
+)  # fmt: skip
 # L2 variables the flux calculation needs (2D rotation, Massman, WPL).
 FLUX_CALCULATION_INPUTS = (
     "Ux_SONIC_Av", "Uy_SONIC_Av", "Uz_SONIC_Av",
@@ -226,6 +242,8 @@ class L3ConfigSchema(BaseModel):
     soil_arrays: dict[str, SoilArray] = {}
     co2: Co2Spec | None = None
     series: dict[str, SeriesSpec] = {}
+    # Range-check bounds for outputs L3 calculates, over the defaults.
+    range_check: dict[str, RangeCheckSpec] = {}
 
     @field_validator("series", "soil_arrays", mode="before")
     @classmethod
@@ -264,6 +282,18 @@ class L3ConfigSchema(BaseModel):
         if bad:
             raise ValueError(
                 f"series may not define {bad}: they are built from soil_arrays"
+            )
+        return v
+
+    @field_validator("range_check")
+    @classmethod
+    def check_range_names(cls, v):
+        """Only calculated outputs are range-checked at L3."""
+        bad = sorted(set(v) - set(CHECKED_OUTPUTS))
+        if bad:
+            raise ValueError(
+                f"range_check may only name {list(CHECKED_OUTPUTS)}, not {bad}: "
+                "merged series are checked at L2"
             )
         return v
 
@@ -360,6 +390,8 @@ class SiteL3Config:
     # Ta sources for the CO2 dry mole fraction; empty: CO2 not calculated.
     co2_ta: tuple[str, ...]
     series: dict[str, SeriesSpec]
+    # Output -> (lower, upper, source): "site", "L3 default" or "L2 default".
+    range_check: dict[str, tuple[float, float, str]]
 
     @property
     def defaulted(self) -> list[str]:
@@ -421,6 +453,29 @@ def _resolve_zmd(
         )
     zmd = flux_height - defaults["displacement_fraction"] * canopy_height
     return round(zmd, 6), Provenance.DERIVED
+
+
+def _resolve_ranges(
+    schema: L3ConfigSchema, attrs: Mapping, defaults: dict
+) -> dict[str, tuple[float, float, str]]:
+    """Each checked output's bounds and where they came from."""
+    l3_defaults = defaults.get("range_check") or {}
+    l2_defaults = load_range_defaults()
+    out = {}
+    for name in CHECKED_OUTPUTS:
+        if name in schema.range_check:
+            r = schema.range_check[name]
+            out[name] = (r.lower, r.upper, "site")
+        elif name in l3_defaults:
+            lower, upper = l3_defaults[name]
+            out[name] = (float(lower), float(upper), "L3 default")
+        else:
+            bounds = resolve_default_range(
+                name, "Av", l2_defaults, elevation=attrs.get("elevation")
+            )
+            if bounds is not None:
+                out[name] = (float(bounds[0]), float(bounds[1]), "L2 default")
+    return out
 
 
 def _resolve_irga_period(period: Mapping, defaults: dict) -> IrgaPeriod:
@@ -568,6 +623,7 @@ def resolve_L3_config(
         soil_arrays=dict(schema.soil_arrays),
         co2_ta=co2_ta,
         series=dict(schema.series),
+        range_check=_resolve_ranges(schema, attrs, defaults),
     )
 
     geometry_defaulted = [d for d in config.defaulted if d != "soil"]

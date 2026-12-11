@@ -227,10 +227,30 @@ class L3PipelineTestCase(unittest.TestCase):
         for name in ("Fg", "Ts", "Sws", "Fa"):
             self.assertNotIn(name, out)
 
-    def test_range_check_masks_outputs(self):
+    def test_ingested_values_not_range_checked_again(self):
+        # Checked at L2 against the site's own ranges.
         out, _ = _run(_l2(Fh=np.full(N, 5000.0)), flux_preference="ingested")
-        self.assertTrue(np.all(_v(out, "Fh_QCFlag") == FLAG_CODES["L3_range_check"]))
+        np.testing.assert_array_equal(_v(out, "Fh"), np.full(N, 5000.0))
+
+    def test_calculated_value_out_of_range_rejected(self):
+        bounds = {"Fh": {"lower": 1e6, "upper": 2e6}}  # every calculated Fh fails
+        out, config = _run(range_check=bounds)
+        self.assertEqual(config.range_check["Fh"], (1e6, 2e6, "site"))
+        # The ingested Fh fills, as for any missing calculated value.
+        np.testing.assert_array_equal(_v(out, "Fh"), np.full(N, 180.0))
+        self.assertTrue(np.all(_v(out, "Fh_QCFlag") == FALLBACK))
+        self.assertEqual(
+            out["Fh"].attrs["l3_range_check"], "1000000.0,2000000.0 (site)"
+        )
+        # Nothing to fill: the rejection's own code stays.
+        out, _ = _run(range_check=bounds, drop_ingested=["Fh"])
         self.assertTrue(np.all(np.isnan(_v(out, "Fh"))))
+        self.assertTrue(np.all(_v(out, "Fh_QCFlag") == FLAG_CODES["L3_range_check"]))
+
+    def test_merged_series_not_range_checked(self):
+        _, config = _run()
+        self.assertNotIn("Ta", config.range_check)
+        self.assertEqual(config.range_check["Fg"], (-300.0, 400.0, "L3 default"))
 
     def _derived_co2(self, **overrides):
         ds = _l2(**overrides)

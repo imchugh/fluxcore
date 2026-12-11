@@ -14,6 +14,15 @@
 # No canopy_height: zmd = flux height (no displacement), recorded as a default.
 displacement_fraction: 0.66
 
+# L3's range check covers only the values L3 calculates (fluxes, Ta from the sonic,
+# the CO2 mole fraction, storage-corrected Fg, Fa, ET, L); a merged or averaged
+# series passes through as L2 left it. Bounds here replace the L2 range default for
+# that output; a site's own range_check replaces both.
+range_check:
+  # Storage-corrected Fg runs wider than a plate: the 99th percentiles reach about
+  # -180 and +330 W/m^2 at the open arid sites (2026-12-11); beyond this are spikes.
+  Fg: [-300, 400]
+
 # Sonic-to-IRGA separation (m, EddyPro convention: northward and eastward offsets of
 # the IRGA from the sonic). Read per IRGA period from the instrument history
 # (north_separation / east_separation); zero for an integrated instrument; otherwise

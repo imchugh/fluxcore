@@ -241,6 +241,16 @@ class L3ResolutionTestCase(unittest.TestCase):
         )
         self.assertIsNone(cfg.flux_preference)
 
+    def test_range_check_only_for_calculated_outputs(self):
+        with self.assertRaises(ValidationError):
+            _schema(site="X", range_check={"Ta": {"lower": 0, "upper": 1}})
+        cfg = _resolve(
+            _schema(site="Calperum", range_check={"Fh": {"lower": -1, "upper": 1}})
+        )
+        self.assertEqual(cfg.range_check["Fh"], (-1.0, 1.0, "site"))
+        self.assertEqual(cfg.range_check["Fg"][2], "L3 default")
+        self.assertEqual(cfg.range_check["Fe"][2], "L2 default")
+
     def test_zmd_height_variable_recorded(self):
         self.assertEqual(_resolve().zmd_height_from, "Fco2")
 

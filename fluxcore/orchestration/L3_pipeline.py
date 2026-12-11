@@ -20,8 +20,11 @@ any order:
 4. Fg, Ts and Sws from the soil arrays, each plate corrected for heat storage
    with its own depth and sensors;
 5. Fa, ET and L from the final series;
-6. every remaining configured series;
-7. a range check (the L2 range defaults) on everything L3 wrote.
+6. every remaining configured series.
+
+Each value L3 calculates (steps 1, 2, the corrected Fg in 4, and 5) is
+range-checked as it is made, so nothing downstream uses a rejected one; a
+merged or averaged series passes through as L2 left it.
 
 Each output overwrites any same-named L2 variable and gets a {var}_QCFlag.
 Flag codes are domain.flags' L3_FLAGS: PyFluxPro's where one exists
@@ -39,7 +42,6 @@ from fluxcore.domain.constants import CO2_MOL_MASS
 from fluxcore.domain.flags import FLAG_CODES, L3_FLAGS, flag_attrs
 from fluxcore.orchestration.L2_pipeline import QC_ATTRS
 from fluxcore.services.data import calculations as calc
-from fluxcore.services.metadata import L2_config_schema
 from fluxcore.services.metadata.canonical_quantity_registry import (
     build_canonical_quantity_registry,
 )
@@ -82,6 +84,7 @@ class _L3Builder:
         self.n = ds.sizes["time"]
         self.out: dict[str, _Output] = {}
         self._building: set[str] = set()
+        self._checked_names: set[str] = set()
         self._calculated = {
             "Ta_SONIC_Av": self._ta_sonic,
             "CO2_IRGA_Av": self._co2_irga,
@@ -169,7 +172,8 @@ class _L3Builder:
             **self.base_attrs("Ta"),
             "l3_calculation": "Ta from Tv_SONIC_Av and AH (PyFluxPro's TaFromTv)",
         }
-        self.out["Ta_SONIC_Av"] = _Output(values, _missing_flags(values), attrs)
+        values, flags = self._checked("Ta_SONIC_Av", values, _missing_flags(values))
+        self.out["Ta_SONIC_Av"] = _Output(values, flags, attrs)
 
     def _co2_irga(self) -> None:
         logged = self.l2("CO2_IRGA_Av")
@@ -190,6 +194,7 @@ class _L3Builder:
             dry = calc.calculate_CO2_dry_mole_fraction(CO2c=CO2c, Ta=Ta, ps=ps, VP=VP)
             dry = np.where(np.isfinite(dry), dry, np.nan)
             dry_flags = np.where(np.isnan(dry), FLAG_CODES["missing"], ta_flags)
+            dry, dry_flags = self._checked("CO2_IRGA_Av", dry, dry_flags)
             how = (
                 "dry mole fraction from CO2c_IRGA_Av, ps, AH and Ta ("
                 + ", then ".join(n for n, _ in Ta_sources)
@@ -199,6 +204,7 @@ class _L3Builder:
                 values, flags = dry, dry_flags
             else:
                 values, flags = _first_available(np.vstack([logged, dry]))
+                flags = _keep_rejected(values, flags, dry_flags)
                 how = f"logged, then {how}"
         attrs = {
             **self.attrs_of("CO2c_IRGA_Av" if CO2c is not None else "CO2_IRGA_Av"),
@@ -303,6 +309,9 @@ class _L3Builder:
 
     def merge_fluxes(self) -> None:
         calculated = self.calculated_fluxes() if self.config.calculate_fluxes else {}
+        calc_flags = {}
+        for q, v in calculated.items():
+            calculated[q], calc_flags[q] = self._checked(q, v, _missing_flags(v))
         for q in FLUX_QUANTITIES:
             ingested = None if q in self.config.drop_ingested else self.l2(q)
             candidates = {"calculated": calculated.get(q), "ingested": ingested}
@@ -315,6 +324,8 @@ class _L3Builder:
             if not used:
                 continue
             values, flags = _first_available(np.vstack([candidates[k] for k in used]))
+            if q in calc_flags:
+                flags = _keep_rejected(values, flags, calc_flags[q])
             like = q if ingested is not None else "UzC"
             attrs = {**self.attrs_of(like), **self.base_attrs(q)}
             attrs["l3_merge"] = ", ".join(used)
@@ -377,6 +388,8 @@ class _L3Builder:
             flags = np.where((flags == 0) & fallback[q], FLAG_CODES["fallback"], flags)
             if q == "Fg":
                 flags = np.where(dropped, FLAG_CODES["soil_array_dropped"], flags)
+                if correct:
+                    values, flags = self._checked("Fg", values, flags)
             attrs = _combined_attrs([self.attrs_of(n) for n in names[q]], names[q])
             attrs.update(self.base_attrs(q))
             attrs["l3_soil_arrays"] = json.dumps(
@@ -413,7 +426,8 @@ class _L3Builder:
             if k not in ("long_name", "standard_name", "units", "l3_merge")
         }
         attrs.update(self.base_attrs(name))
-        self.out[name] = _Output(values, _missing_flags(values), attrs)
+        values, flags = self._checked(name, values, _missing_flags(values))
+        self.out[name] = _Output(values, flags, attrs)
 
     # -- run --------------------------------------------------------------------
 
@@ -427,21 +441,22 @@ class _L3Builder:
             self.dependents()
             for target in self.config.series:
                 self.get(target)
-            self._range_check()
+        for name in self._checked_names:
+            if name in self.out:
+                lower, upper, source = self.config.range_check[name]
+                self.out[name].attrs["l3_range_check"] = f"{lower},{upper} ({source})"
         return self.out
 
-    def _range_check(self) -> None:
-        ranges = L2_config_schema.load_range_defaults()
-        elevation = self.ds.attrs.get("elevation")
-        for name, o in self.out.items():
-            bounds = L2_config_schema.resolve_default_range(
-                name, "Av", ranges, elevation=elevation
-            )
-            if bounds is None:
-                continue
-            bad = (o.values < bounds[0]) | (o.values > bounds[1])
-            o.flags = np.where(bad, FLAG_CODES["L3_range_check"], o.flags)
-            o.values = np.where(bad, np.nan, o.values)
+    def _checked(self, name: str, values, flags):
+        """Range-check values L3 calculated: rejected ones NaN, flagged 16."""
+        if name not in self.config.range_check:
+            return values, flags
+        self._checked_names.add(name)
+        lower, upper, _ = self.config.range_check[name]
+        bad = (values < lower) | (values > upper)
+        return np.where(bad, np.nan, values), np.where(
+            bad, FLAG_CODES["L3_range_check"], flags
+        )
 
 
 def apply_l3(ds: xr.Dataset, config: SiteL3Config, defaults: dict) -> xr.Dataset:
@@ -503,6 +518,12 @@ def _is_calculated(var: xr.DataArray) -> bool:
         for role in var.attrs.get("instrument_history") or []
         for period in role.get("periods", [])
     )
+
+
+def _keep_rejected(values, flags, candidate_flags) -> np.ndarray:
+    """Where a merge found nothing, keep a range-check rejection's code."""
+    rejected = candidate_flags == FLAG_CODES["L3_range_check"]
+    return np.where(np.isnan(values) & rejected, FLAG_CODES["L3_range_check"], flags)
 
 
 def _missing_flags(values) -> np.ndarray:
