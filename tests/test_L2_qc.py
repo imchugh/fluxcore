@@ -1,11 +1,11 @@
-"""Tests for services/data/qc_service.py's QC check functions."""
+"""Tests for services/data/L2_qc.py's QC check functions."""
 
 import unittest
 
 import numpy as np
 import pandas as pd
 
-from fluxcore.services.data import qc_service
+from fluxcore.services.data import L2_qc
 
 
 def _index(n, freq="30min", start="2020-01-01"):
@@ -16,14 +16,14 @@ class RangeCheckTestCase(unittest.TestCase):
     def test_flags_outside_range(self):
         idx = _index(5)
         series = pd.Series([0.0, -20.0, 10.0, 60.0, np.nan], index=idx)
-        bad = qc_service.range_check(series, lower=-10, upper=50)
+        bad = L2_qc.range_check(series, lower=-10, upper=50)
         expected = pd.Series([False, True, False, True, False], index=idx)
         pd.testing.assert_series_equal(bad, expected)
 
     def test_nan_not_flagged(self):
         idx = _index(1)
         series = pd.Series([np.nan], index=idx)
-        bad = qc_service.range_check(series, lower=-10, upper=50)
+        bad = L2_qc.range_check(series, lower=-10, upper=50)
         self.assertFalse(bool(bad.iloc[0]))
 
 
@@ -31,7 +31,7 @@ class ExcludeDatesCheckTestCase(unittest.TestCase):
     def test_flags_inclusive_range(self):
         idx = _index(5, freq="D", start="2020-01-01")
         ranges = [_window("2020-01-02", "2020-01-03")]
-        bad = qc_service.exclude_dates_check(idx, ranges)
+        bad = L2_qc.exclude_dates_check(idx, ranges)
         expected = pd.Series([False, True, True, False, False], index=idx)
         pd.testing.assert_series_equal(bad, expected)
 
@@ -41,7 +41,7 @@ class ExcludeDatesCheckTestCase(unittest.TestCase):
             _window("2020-01-01", "2020-01-01"),
             _window("2020-01-05", "2020-01-05"),
         ]
-        bad = qc_service.exclude_dates_check(idx, ranges)
+        bad = L2_qc.exclude_dates_check(idx, ranges)
         expected = pd.Series([True, False, False, False, True], index=idx)
         pd.testing.assert_series_equal(bad, expected)
 
@@ -51,13 +51,13 @@ class DependencyCheckTestCase(unittest.TestCase):
         idx = _index(4)
         a = pd.Series([True, False, False, False], index=idx)
         b = pd.Series([False, False, True, False], index=idx)
-        combined = qc_service.dependency_check([a, b])
+        combined = L2_qc.dependency_check([a, b])
         expected = pd.Series([True, False, True, False], index=idx)
         pd.testing.assert_series_equal(combined, expected)
 
     def test_requires_at_least_one_series(self):
         with self.assertRaises(ValueError):
-            qc_service.dependency_check([])
+            L2_qc.dependency_check([])
 
 
 class FlagCheckTestCase(unittest.TestCase):
@@ -67,18 +67,18 @@ class FlagCheckTestCase(unittest.TestCase):
 
     def test_rejects_listed_values_only(self):
         flags = self._flags([1, 7, 8, 9, np.nan, -2147483648])
-        bad = qc_service.flag_check([flags], [8, 9])
+        bad = L2_qc.flag_check([flags], [8, 9])
         self.assertEqual(bad.tolist(), [False, False, True, True, False, False])
 
     def test_any_source_rejecting_is_enough(self):
         a = self._flags([1, 1, 1])
         b = self._flags([1, 9, 1])
-        bad = qc_service.flag_check([a, b], [9])
+        bad = L2_qc.flag_check([a, b], [9])
         self.assertEqual(bad.tolist(), [False, True, False])
 
     def test_requires_a_source(self):
         with self.assertRaises(ValueError):
-            qc_service.flag_check([], [1])
+            L2_qc.flag_check([], [1])
 
 
 class MADFilterTestCase(unittest.TestCase):
@@ -96,9 +96,7 @@ class MADFilterTestCase(unittest.TestCase):
     def test_flags_injected_spike(self):
         series, reference = self._build_series()
         spike_idx = 48 * 10
-        bad = qc_service.mad_filter(
-            series, reference, time_step_minutes=30, window_days=5
-        )
+        bad = L2_qc.mad_filter(series, reference, time_step_minutes=30, window_days=5)
         self.assertTrue(bool(bad.iloc[spike_idx]))
         self.assertFalse(bool(bad.iloc[spike_idx - 100]))
 
@@ -107,7 +105,7 @@ class MADFilterTestCase(unittest.TestCase):
         # pass them so incremental updates don't flag their newest record.
         series, reference = self._build_series(spike_size=0.0)
         for length in (len(series), len(series) - 1, len(series) - 7):
-            bad = qc_service.mad_filter(
+            bad = L2_qc.mad_filter(
                 series.iloc[:length],
                 reference.iloc[:length],
                 time_step_minutes=30,
@@ -119,9 +117,7 @@ class MADFilterTestCase(unittest.TestCase):
         series, reference = self._build_series(
             n=48 * 20, spike_idx=48 * 20 - 2, spike_size=1000.0
         )
-        bad = qc_service.mad_filter(
-            series, reference, time_step_minutes=30, window_days=5
-        )
+        bad = L2_qc.mad_filter(series, reference, time_step_minutes=30, window_days=5)
         self.assertTrue(bool(bad.iloc[-2]))
         self.assertFalse(bool(bad.iloc[-1]))
 
@@ -129,7 +125,7 @@ class MADFilterTestCase(unittest.TestCase):
         idx = _index(2)
         series = pd.Series([1.0, 2.0], index=idx)
         reference = pd.Series([500.0, 500.0], index=idx)
-        bad = qc_service.mad_filter(series, reference, time_step_minutes=30)
+        bad = L2_qc.mad_filter(series, reference, time_step_minutes=30)
         self.assertEqual(len(bad), 2)
         self.assertFalse(bad.any())
 
@@ -141,9 +137,7 @@ class MADFilterTestCase(unittest.TestCase):
         base[100:110] = np.nan
         series = pd.Series(base, index=idx)
         reference = pd.Series(500.0, index=idx)
-        bad = qc_service.mad_filter(
-            series, reference, time_step_minutes=30, window_days=3
-        )
+        bad = L2_qc.mad_filter(series, reference, time_step_minutes=30, window_days=3)
         self.assertFalse(bool(bad.iloc[105]))
 
     def test_window_boundary_arithmetic(self):
@@ -170,7 +164,7 @@ class AbsoluteCorrectionTestCase(unittest.TestCase):
     def test_only_values_inside_the_window_become_absolute(self):
         idx = pd.date_range("2020-01-01 00:30", periods=4, freq="30min")
         series = pd.Series([-1.0, -2.0, np.nan, -4.0], index=idx)
-        out, changed = qc_service.absolute_correction(
+        out, changed = L2_qc.absolute_correction(
             series, [_window("2020-01-01 01:00", None)]
         )
         np.testing.assert_array_equal(out.to_numpy(), [-1.0, 2.0, np.nan, 4.0])
@@ -184,7 +178,7 @@ class LinearCorrectionTestCase(unittest.TestCase):
         self.series = pd.Series([1.0, 2.0, np.nan, 4.0], index=idx)
 
     def test_window_is_inclusive_and_values_outside_untouched(self):
-        out, changed = qc_service.linear_correction(
+        out, changed = L2_qc.linear_correction(
             self.series,
             [_window("2020-01-01 01:00", "2020-01-01 01:30", slope=2.0, offset=1.0)],
         )
@@ -192,7 +186,7 @@ class LinearCorrectionTestCase(unittest.TestCase):
         self.assertEqual(changed.tolist(), [False, True, True, False])
 
     def test_open_ended_window_and_windows_apply_in_order(self):
-        out, _ = qc_service.linear_correction(
+        out, _ = L2_qc.linear_correction(
             self.series,
             [
                 _window(None, "2020-01-01 01:00", slope=10.0, offset=0.0),
@@ -206,7 +200,7 @@ class WdOffsetTestCase(unittest.TestCase):
     def test_offset_wraps_into_0_360(self):
         idx = pd.date_range("2020-01-01 00:30", periods=3, freq="30min")
         series = pd.Series([350.0, 10.0, 180.0], index=idx)
-        out, changed = qc_service.wd_offset(series, [_window(offset=20.0)])
+        out, changed = L2_qc.wd_offset(series, [_window(offset=20.0)])
         np.testing.assert_array_equal(out.to_numpy(), [10.0, 30.0, 200.0])
         self.assertTrue(changed.all())
 

@@ -30,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, RootModel, field_validator, model_va
 from fluxcore.domain.constants import CONFIG_PATH
 from fluxcore.domain.enums import StatisticType, VariableType
 from fluxcore.infrastructure.file_io import read_yml
-from fluxcore.services.data import qc_service
+from fluxcore.services.data import L2_qc
 from fluxcore.services.data.calculations import standard_pressure_kpa
 from fluxcore.services.metadata.variable_name_parser import (
     VariableNameParseError,
@@ -86,10 +86,10 @@ class MADFilterSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reference_var: str
-    window_days: int = qc_service.MAD_WINDOW_DAYS
-    fsd_threshold: float = qc_service.MAD_FSD_THRESHOLD
-    zfc: float = qc_service.MAD_ZFC
-    edge_threshold: float | tuple[float, float] = qc_service.MAD_EDGE_THRESHOLD
+    window_days: int = L2_qc.MAD_WINDOW_DAYS
+    fsd_threshold: float = L2_qc.MAD_FSD_THRESHOLD
+    zfc: float = L2_qc.MAD_ZFC
+    edge_threshold: float | tuple[float, float] = L2_qc.MAD_EDGE_THRESHOLD
 
     @field_validator("window_days")
     @classmethod

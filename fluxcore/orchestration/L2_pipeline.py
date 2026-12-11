@@ -3,7 +3,7 @@
 
 The one place that knows about xr.Dataset in the QC path: squeezes the
 singleton lat/lon dims L1 carries on every data variable, applies the
-configured corrections, runs the checks (services/data/qc_service.py) in
+configured corrections, runs the checks (services/data/L2_qc.py) in
 dependency order, combines their results into a single-cause code, masks
 flagged values to NaN, and overwrites each configured variable's {var}_QCFlag.
 """
@@ -13,7 +13,7 @@ import pandas as pd
 import xarray as xr
 
 from fluxcore.domain.flags import FLAG_CODES, GOOD_CODES, L2_FLAGS, flag_attrs
-from fluxcore.services.data import qc_service
+from fluxcore.services.data import L2_qc
 from fluxcore.services.metadata.L2_config_schema import SiteQCConfig
 
 # Flag codes are domain.flags' L2_FLAGS: PyFluxPro's own (from pfp_ck.py and
@@ -64,23 +64,23 @@ def apply_qc(
         code[series.isnull()] = FLAG_CODES["missing"]
 
         if spec.range_check is not None:
-            bad = qc_service.range_check(
+            bad = L2_qc.range_check(
                 series, spec.range_check.lower, spec.range_check.upper
             )
             code[bad] = FLAG_CODES["range_check"]
 
         if spec.flag_check is not None:
             flag_series = [_extract_series(ds, src) for src in spec.flag_check.source]
-            bad = qc_service.flag_check(flag_series, spec.flag_check.reject)
+            bad = L2_qc.flag_check(flag_series, spec.flag_check.reject)
             code[bad] = FLAG_CODES["flag_check"]
 
         if spec.exclude_dates is not None:
-            bad = qc_service.exclude_dates_check(series.index, spec.exclude_dates)
+            bad = L2_qc.exclude_dates_check(series.index, spec.exclude_dates)
             code[bad] = FLAG_CODES["exclude_dates"]
 
         if spec.mad_filter is not None:
             reference = _extract_series(ds, spec.mad_filter.reference_var)
-            bad = qc_service.mad_filter(
+            bad = L2_qc.mad_filter(
                 series,
                 reference,
                 time_step_minutes=int(ds.attrs["time_step"]),
@@ -98,7 +98,7 @@ def apply_qc(
                 else _extract_series(ds, dep).isnull()
                 for dep in spec.dependency_check
             ]
-            bad = qc_service.dependency_check(dep_flags)
+            bad = L2_qc.dependency_check(dep_flags)
             code[bad] = FLAG_CODES["dependency_check"]
 
         resolved_bad[var_name] = ~code.isin(GOOD_CODES)
@@ -134,15 +134,15 @@ def _apply_corrections(ds: xr.Dataset, qc_config: SiteQCConfig) -> dict[str, pd.
         changed = pd.Series(False, index=series.index)
         attrs = {}
         if spec.absolute is not None:
-            series, mask = qc_service.absolute_correction(series, spec.absolute)
+            series, mask = L2_qc.absolute_correction(series, spec.absolute)
             changed |= mask
             attrs["absolute_correction"] = _describe(spec.absolute)
         if spec.linear is not None:
-            series, mask = qc_service.linear_correction(series, spec.linear)
+            series, mask = L2_qc.linear_correction(series, spec.linear)
             changed |= mask
             attrs["linear_correction"] = _describe(spec.linear, "slope", "offset")
         if spec.wd_offset is not None:
-            series, mask = qc_service.wd_offset(series, spec.wd_offset)
+            series, mask = L2_qc.wd_offset(series, spec.wd_offset)
             changed |= mask
             attrs["wd_offset"] = _describe(spec.wd_offset, "offset")
         if attrs:

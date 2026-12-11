@@ -18,7 +18,7 @@
 # Every check block below is optional and independent — configure only the
 # checks a given variable actually needs. See services/metadata/
 # L2_config_schema.py for the full validation rules, and services/data/
-# qc_service.py for what each check actually does.
+# L2_qc.py for what each check actually does.
 
 # --- range_check ---
 # Flags any value < lower or > upper. Both bounds are required scalars (no
