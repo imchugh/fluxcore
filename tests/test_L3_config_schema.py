@@ -69,9 +69,14 @@ def _irga(instrument="LI-COR LI-7500RS", start=None, end=None, **separation):
     return {"instrument": instrument, "start": start, "end": end, **separation}
 
 
+def _schema(**kw):
+    """A site's L3 schema; flux_preference calculated unless given."""
+    return L3ConfigSchema(**{"flux_preference": "calculated", **kw})
+
+
 def _resolve(schema=None, heights=CALPERUM, attrs=None, irga_history=None, **kw):
     return resolve_L3_config(
-        schema or L3ConfigSchema(site="Calperum"),
+        schema or _schema(site="Calperum"),
         heights=heights,
         attrs={**CALPERUM_ATTRS, **(attrs or {})},
         irga_history=irga_history if irga_history is not None else [_irga()],
@@ -110,23 +115,23 @@ class L3StructureTestCase(unittest.TestCase):
     def test_series_needs_exactly_one_method(self):
         for bad in ({}, {"merge": ["a"], "average": ["b"]}, {"merge": []}):
             with self.assertRaises(ValidationError):
-                L3ConfigSchema(site="X", series={"Ta": bad})
+                _schema(site="X", series={"Ta": bad})
 
     def test_fluxes_and_soil_are_not_series(self):
         for q in ("Fco2", "Fg", "Ts", "Sws"):
             with self.assertRaises(ValidationError):
-                L3ConfigSchema(site="X", series={q: {"merge": [f"{q}_a"]}})
-        L3ConfigSchema(site="X", series={"Ts_0.1m": {"average": ["Ts_0.1ma"]}})
+                _schema(site="X", series={q: {"merge": [f"{q}_a"]}})
+        _schema(site="X", series={"Ts_0.1m": {"average": ["Ts_0.1ma"]}})
 
     def test_drop_ingested_names_fluxes_only(self):
-        self.assertEqual(L3ConfigSchema(site="X").drop_ingested, [])
-        self.assertEqual(L3ConfigSchema(site="X", drop_ingested=None).drop_ingested, [])
+        self.assertEqual(_schema(site="X").drop_ingested, [])
+        self.assertEqual(_schema(site="X", drop_ingested=None).drop_ingested, [])
         with self.assertRaises(ValidationError):
-            L3ConfigSchema(site="X", drop_ingested=["Ta"])
+            _schema(site="X", drop_ingested=["Ta"])
 
     def test_soil_array_structure(self):
         good = {"Fg": "Fg_0.08ma", "Ts": ["Ts_0.04ma"], "Sws": ["Sws_0.05mb"]}
-        L3ConfigSchema(site="X", soil_arrays={"a": good})
+        _schema(site="X", soil_arrays={"a": good})
         for bad in (
             {**good, "Ts": []},  # no sensor
             {**good, "Ts": ["Sws_0.05ma"]},  # wrong quantity
@@ -134,18 +139,18 @@ class L3StructureTestCase(unittest.TestCase):
             {**good, "Ta": ["Ta_2m"]},  # unknown slot
         ):
             with self.assertRaises(ValidationError):
-                L3ConfigSchema(site="X", soil_arrays={"a": bad})
+                _schema(site="X", soil_arrays={"a": bad})
         with self.assertRaises(ValidationError):  # a plate in two arrays
-            L3ConfigSchema(site="X", soil_arrays={"a": good, "b": good})
+            _schema(site="X", soil_arrays={"a": good, "b": good})
 
     def test_site_facts_not_configurable(self):
         for key in ("massman", "soil"):
             with self.assertRaises(ValidationError):
-                L3ConfigSchema(site="X", **{key: {}})
+                _schema(site="X", **{key: {}})
 
     def test_unknown_key_rejected(self):
         with self.assertRaises(ValidationError):
-            L3ConfigSchema(site="X", CalculateFluxes=True)
+            _schema(site="X", CalculateFluxes=True)
 
 
 class L3ResolutionTestCase(unittest.TestCase):
@@ -157,7 +162,7 @@ class L3ResolutionTestCase(unittest.TestCase):
                 **CALPERUM_DEPARTURES,
             }.items()
         }
-        schema = L3ConfigSchema(
+        schema = _schema(
             site="Calperum",
             soil_arrays=CALPERUM_ARRAYS,
             series=series,
@@ -192,48 +197,52 @@ class L3ResolutionTestCase(unittest.TestCase):
         log = "fluxcore.services.metadata.L3_config_schema"
         two = {h: CALPERUM_ARRAYS[h] for h in "ab"}
         with self.assertLogs(log, level="WARNING") as cm:
-            cfg = _resolve(L3ConfigSchema(site="Calperum", soil_arrays=two))
+            cfg = _resolve(_schema(site="Calperum", soil_arrays=two))
         self.assertIn("Fg_0.08mc", cm.output[0])  # plate c in no array
         self.assertEqual(cfg.soil_arrays["b"].Sws, ["Sws_0.1mb"])
         bad = {"a": {**CALPERUM_ARRAYS["a"], "Ts": ["Ts_0.04ma"]}}
         with self.assertRaises(ValueError):  # not in the store
-            _resolve(L3ConfigSchema(site="Calperum", soil_arrays=bad))
+            _resolve(_schema(site="Calperum", soil_arrays=bad))
 
     def test_series_are_only_the_sites(self):
-        schema = L3ConfigSchema(
-            site="Calperum", series={"Ws": {"merge": ["Ws_SONIC_Av"]}}
-        )
+        schema = _schema(site="Calperum", series={"Ws": {"merge": ["Ws_SONIC_Av"]}})
         cfg = _resolve(schema)
         self.assertEqual(list(cfg.series), ["Ws"])  # no default series
         self.assertEqual(cfg.co2_ta, ())  # no co2 entry: no calculated CO2
 
     def test_co2_ta_checked(self):
         with self.assertRaises(ValidationError):
-            L3ConfigSchema(site="X", co2={"Ta": ["AH_2m"]})  # not a temperature
+            _schema(site="X", co2={"Ta": ["AH_2m"]})  # not a temperature
         with self.assertRaises(ValidationError):
-            L3ConfigSchema(site="X", co2={"Ta": []})
+            _schema(site="X", co2={"Ta": []})
         with self.assertRaises(ValueError):  # not in the store
-            _resolve(L3ConfigSchema(site="Calperum", co2={"Ta": ["Ta_30m"]}))
+            _resolve(_schema(site="Calperum", co2={"Ta": ["Ta_30m"]}))
 
     def test_unknown_series_source_raises(self):
-        schema = L3ConfigSchema(
-            site="Calperum", series={"Ws": {"merge": ["Ws_99m_Av"]}}
-        )
+        schema = _schema(site="Calperum", series={"Ws": {"merge": ["Ws_99m_Av"]}})
         with self.assertRaises(ValueError):
             _resolve(schema)
 
-    def test_flux_preference_from_flux_system(self):
-        self.assertEqual(
-            _resolve(attrs={"flux_system": "EASYFLUX"}).flux_preference,
-            FluxPreference.INGESTED,
-        )
+    def test_flux_preference_required_where_fluxes_exist(self):
         with self.assertRaises(ValueError):
-            _resolve(attrs={"flux_system": "LEGACY"})
-        schema = L3ConfigSchema(site="Calperum", flux_preference="ingested")
+            _resolve(L3ConfigSchema(site="Calperum"))
         self.assertEqual(
-            _resolve(schema, attrs={"flux_system": "LEGACY"}).flux_preference,
+            _resolve(
+                _schema(site="Calperum", flux_preference="ingested")
+            ).flux_preference,
             FluxPreference.INGESTED,
         )
+        no_fluxes = {
+            k: v for k, v in CALPERUM.items()
+            if k not in ("UxC", "Fco2", "Fe", "Fh", "Fm", "ustar")
+        }  # fmt: skip
+        cfg = resolve_L3_config(
+            L3ConfigSchema(site="Calperum"), heights=no_fluxes, attrs=CALPERUM_ATTRS
+        )
+        self.assertIsNone(cfg.flux_preference)
+
+    def test_zmd_height_variable_recorded(self):
+        self.assertEqual(_resolve().zmd_height_from, "Fco2")
 
     def test_no_covariances_no_calculation_no_geometry(self):
         heights = {k: v for k, v in CALPERUM.items() if k != "UxC"}
@@ -305,7 +314,7 @@ class L3ResolutionTestCase(unittest.TestCase):
         self.assertIn("zmd", cfg.defaulted)
 
     def test_soil_from_store_attrs(self):
-        schema = L3ConfigSchema(site="Calperum", soil_arrays=CALPERUM_ARRAYS)
+        schema = _schema(site="Calperum", soil_arrays=CALPERUM_ARRAYS)
         cfg = _resolve(schema, attrs=SOIL_ATTRS)
         self.assertEqual(
             (cfg.soil.bulk_density, cfg.soil.organic_content), (1400, 0.02)

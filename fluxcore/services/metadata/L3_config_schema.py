@@ -6,7 +6,8 @@ fluxes and the CO2 mole fraction, and builds the soil series, all from the
 L2 store. It is a lightweight backstop in the PyFluxPro mould. It calculates fluxes
 from the L2 covariances where those exist. Each final flux is then picked
 from the calculated or the ingested series by `flux_preference`, and the other
-series fills the gaps. An ingested flux listed in `drop_ingested` is never
+series fills the gaps. flux_preference has no default: a site whose store has
+fluxes states it. An ingested flux listed in `drop_ingested` is never
 used, not even to fill gaps (e.g. a logger flux without the WPL correction).
 L3 also merges and averages the met series, and builds Fg, Ts and Sws from the
 site's soil arrays, correcting Fg for heat storage.
@@ -340,13 +341,16 @@ class SiteL3Config:
     """Assembled L3 config for one site."""
 
     site_name: str
-    flux_preference: FluxPreference
+    # None only for a store with no fluxes.
+    flux_preference: FluxPreference | None
     # Ingested fluxes never used (see L3ConfigSchema.drop_ingested).
     drop_ingested: tuple[str, ...]
     calculate_fluxes: bool
     # Massman zmd and its source; None when no fluxes are calculated.
     zmd: float | None
     zmd_source: Provenance | None
+    # The variable whose height attr gave the flux measurement height.
+    zmd_height_from: str | None
     # One entry per IRGA period; empty when no fluxes are calculated.
     irga_periods: list[IrgaPeriod]
     correct_fg_for_storage: bool
@@ -395,10 +399,11 @@ def _parsed(names: Iterable[str]) -> dict:
     return out
 
 
-def _flux_height(heights: Mapping[str, float | None]) -> float | None:
+def _flux_height(heights: Mapping[str, float | None]) -> tuple[str, float] | None:
+    """The flux measurement height for zmd, and the variable it came from."""
     for name in ("Fco2", "UxC", "Ux_SONIC_Av", "Fh"):
         if heights.get(name) is not None:
-            return heights[name]
+            return name, heights[name]
     return None
 
 
@@ -483,7 +488,7 @@ def resolve_L3_config(
     Args:
         schema: the site's L3 config (load_L3_config).
         heights: every L2 data variable name -> its `height` attr (or None).
-        attrs: the store's global attrs (flux_system, canopy_height,
+        attrs: the store's global attrs (canopy_height,
             soil_bulk_density, soil_organic_content).
         irga_history: the IRGA's instrument-history periods (attr form:
             instrument, start, end, optional north/east_separation).
@@ -492,20 +497,14 @@ def resolve_L3_config(
     """
     defaults = defaults if defaults is not None else load_L3_defaults()
     site = schema.site
-    flux_system = attrs.get("flux_system")
-
-    if schema.flux_preference is not None:
-        preference = schema.flux_preference
-    elif flux_system in defaults["flux_preference"]:
-        preference = FluxPreference(defaults["flux_preference"][flux_system])
-    else:
-        raise ValueError(
-            f"{site}: no default flux_preference for flux_system "
-            f"{flux_system!r}; set flux_preference in the site's L3 config"
-        )
-
     calculate = all(v in heights for v in FLUX_CALCULATION_INPUTS)
-    zmd = zmd_source = None
+    has_fluxes = calculate or any(q in heights for q in FLUX_QUANTITIES)
+    if schema.flux_preference is None and has_fluxes:
+        raise ValueError(
+            f"{site}: the store has fluxes but the L3 config sets no "
+            "flux_preference (calculated or ingested)"
+        )
+    zmd = zmd_source = zmd_height_from = None
     irga_periods: list[IrgaPeriod] = []
     if calculate:
         periods = list(irga_history)
@@ -520,8 +519,10 @@ def resolve_L3_config(
                 f"{site}: no L3 instrument geometry for IRGA(s) {unknown}; "
                 "add them to _L3_defaults.yml instrument_geometry"
             )
+        found = _flux_height(heights)
+        zmd_height_from = found[0] if found else None
         zmd, zmd_source = _resolve_zmd(
-            _flux_height(heights), attrs.get("canopy_height"), defaults
+            found[1] if found else None, attrs.get("canopy_height"), defaults
         )
         irga_periods = [_resolve_irga_period(p, defaults) for p in periods]
 
@@ -555,11 +556,12 @@ def resolve_L3_config(
 
     config = SiteL3Config(
         site_name=site,
-        flux_preference=preference,
+        flux_preference=schema.flux_preference,
         drop_ingested=tuple(schema.drop_ingested),
         calculate_fluxes=calculate,
         zmd=zmd,
         zmd_source=zmd_source,
+        zmd_height_from=zmd_height_from,
         irga_periods=irga_periods,
         correct_fg_for_storage=schema.correct_fg_for_storage,
         soil=soil,

@@ -99,7 +99,14 @@ CO2 = {"Ta": ["Ta_SONIC_Av", "Ta_2m"]}
 def _run(ds=None, **schema):
     ds = _l2() if ds is None else ds
     schema = L3ConfigSchema(
-        site="Test", **{"soil_arrays": ARRAYS, "series": SERIES, "co2": CO2, **schema}
+        site="Test",
+        **{
+            "flux_preference": "calculated",
+            "soil_arrays": ARRAYS,
+            "series": SERIES,
+            "co2": CO2,
+            **schema,
+        },
     )
     defaults = load_L3_defaults()
     config = resolve_L3_config_from_dataset(schema, ds, defaults=defaults)
@@ -297,6 +304,7 @@ class L3PipelineTestCase(unittest.TestCase):
     def test_provenance_attrs(self):
         out, _ = _run()
         self.assertEqual(out.attrs["l3_flux_preference"], "calculated")
+        self.assertEqual(out.attrs["l3_zmd_height_from"], "Fco2")
         self.assertIn("separation", out.attrs["l3_defaulted"])
         self.assertEqual(out["Fh_QCFlag"].attrs["flag_meanings"].split()[0], "good")
 

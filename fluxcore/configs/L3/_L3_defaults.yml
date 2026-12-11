@@ -3,21 +3,11 @@
 # L3 is a lightweight PyFluxPro-style backstop: it calculates fluxes from the L2
 # covariances where those exist, picks each final flux from the calculated or the
 # ingested series by `flux_preference`, merges/averages the met and soil series, and
-# corrects Fg for heat storage. The met series and soil arrays have no defaults:
-# each site lists its own. A site's own L3 file holds only processing choices
+# corrects Fg for heat storage. flux_preference, the met series and the soil arrays
+# have no defaults: each site states its own. A site's own L3 file holds only processing choices
 # over this. Site and installation facts come from the L2 store's attrs (set at L1
 # from the network's metadata); the default_* values below stand in where a fact is
 # absent, and the resolved config records that they did.
-
-# Which flux wins where both exist, by the L1 store's `flux_system` attr. The other
-# one fills the gaps (a flux masked at L2, e.g. by flag_check, is a gap).
-#   calculated: logger flux is provisional (TERNFLUX: WPL-corrected but unrotated)
-#   ingested:   flux is finalised upstream (EasyFlux, SmartFlux, 10 Hz EddyPro)
-# A flux_system not listed here (e.g. LEGACY) must set flux_preference in its site file.
-flux_preference:
-  TERNFLUX: calculated
-  EASYFLUX: ingested
-  SMARTFLUX: ingested
 
 # zmd (measurement height above the displacement height) = flux height (the flux
 # variables' `height` attr) - displacement_fraction * canopy_height (store attr).

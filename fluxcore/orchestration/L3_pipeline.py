@@ -568,4 +568,5 @@ def _provenance_attrs(config: SiteL3Config) -> dict:
     if config.zmd is not None:
         attrs["l3_zmd"] = config.zmd
         attrs["l3_zmd_source"] = str(config.zmd_source)
+        attrs["l3_zmd_height_from"] = config.zmd_height_from
     return attrs

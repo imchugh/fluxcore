@@ -14,9 +14,10 @@
 site: Example
 
 # Which flux wins where both a calculated (from L2 covariances) and an ingested
-# (logger / 10 Hz) flux exist; the other fills its gaps. Default from the store's
-# flux_system: TERNFLUX -> calculated, EASYFLUX/SMARTFLUX -> ingested. Required
-# for a flux_system with no default (e.g. LEGACY).
+# (logger / 10 Hz) flux exist; the other fills its gaps. Required wherever the
+# store has fluxes, no default. Usually: calculated where the logger's flux is
+# provisional (e.g. WPL-corrected but unrotated), ingested where it is finalised
+# upstream (EasyFlux, SmartFlux, 10 Hz EddyPro).
 flux_preference: calculated
 
 # Ingested (logger) fluxes L3 never uses, not even to fill gaps in the
