@@ -19,8 +19,8 @@ from fluxcore.services.metadata.l3_config_schema import (
 )
 
 # Calperum's L2 store, as of 2026-12 (name -> height attr), trimmed of the
-# variables L3 ignores. Used to check the defaults reproduce its PyFluxPro
-# L3_autogen control file.
+# variables L3 ignores. Its series below are its PyFluxPro L3_autogen control
+# file's, as the seeding tool drafted them.
 _SOIL = {
     f"{q}_{d}{h}": -float(d.rstrip("m"))
     for q, depths in {
@@ -149,11 +149,24 @@ class L3StructureTestCase(unittest.TestCase):
 
 
 class L3ResolutionTestCase(unittest.TestCase):
-    def test_calperum_defaults_reproduce_control_file(self):
-        schema = L3ConfigSchema(site="Calperum", soil_arrays=CALPERUM_ARRAYS)
+    def test_calperum_resolves(self):
+        series = {
+            k: {method: sources}
+            for k, (method, sources) in {
+                **CALPERUM_PFP_SERIES,
+                **CALPERUM_DEPARTURES,
+            }.items()
+        }
+        schema = L3ConfigSchema(
+            site="Calperum",
+            soil_arrays=CALPERUM_ARRAYS,
+            series=series,
+            co2={"Ta": ["Ta_SONIC_Av", "Ta_2m"]},
+        )
         cfg = _resolve(schema)
         got = {k: (s.method, s.sources) for k, s in cfg.series.items()}
         self.assertEqual(got, {**CALPERUM_PFP_SERIES, **CALPERUM_DEPARTURES})
+        self.assertEqual(cfg.co2_ta, ("Ta_SONIC_Av", "Ta_2m"))
         self.assertEqual(cfg.flux_preference, FluxPreference.CALCULATED)
         self.assertTrue(cfg.calculate_fluxes)
         self.assertAlmostEqual(cfg.zmd, 18.02)
@@ -186,11 +199,21 @@ class L3ResolutionTestCase(unittest.TestCase):
         with self.assertRaises(ValueError):  # not in the store
             _resolve(L3ConfigSchema(site="Calperum", soil_arrays=bad))
 
-    def test_site_series_replaces_default(self):
+    def test_series_are_only_the_sites(self):
         schema = L3ConfigSchema(
             site="Calperum", series={"Ws": {"merge": ["Ws_SONIC_Av"]}}
         )
-        self.assertEqual(_resolve(schema).series["Ws"].sources, ["Ws_SONIC_Av"])
+        cfg = _resolve(schema)
+        self.assertEqual(list(cfg.series), ["Ws"])  # no default series
+        self.assertEqual(cfg.co2_ta, ())  # no co2 entry: no calculated CO2
+
+    def test_co2_ta_checked(self):
+        with self.assertRaises(ValidationError):
+            L3ConfigSchema(site="X", co2={"Ta": ["AH_2m"]})  # not a temperature
+        with self.assertRaises(ValidationError):
+            L3ConfigSchema(site="X", co2={"Ta": []})
+        with self.assertRaises(ValueError):  # not in the store
+            _resolve(L3ConfigSchema(site="Calperum", co2={"Ta": ["Ta_30m"]}))
 
     def test_unknown_series_source_raises(self):
         schema = L3ConfigSchema(

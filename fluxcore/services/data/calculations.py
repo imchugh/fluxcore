@@ -81,6 +81,19 @@ def calculate_CO2_mole_fraction(
     return (CO2c / CO2_MOL_MASS) / calculate_molar_density(Ta=Ta, ps=ps) * 10**3
 
 
+def calculate_CO2_dry_mole_fraction(
+    CO2c: ArrayLike, Ta: ArrayLike, ps: ArrayLike, VP: ArrayLike
+) -> ArrayLike:
+    """CO2 dry mole fraction (umol/mol) from CO2 density (mg/m^3).
+
+    Divides by the molar density of dry air, (ps - VP) / (R T), so unlike
+    calculate_CO2_mole_fraction it is per mole of dry air. Ta in degC, ps
+    and VP in kPa.
+    """
+    dry = (ps - VP) * 1000 / ((Ta + ZERO_C_IN_K) * R)
+    return (CO2c / CO2_MOL_MASS) / dry * 10**3
+
+
 @register_calculation("e")
 def calculate_e(Ta: ArrayLike, RH: ArrayLike) -> ArrayLike:
     """Vapour pressure (kPa) from air temperature (degC) and RH (percent)."""

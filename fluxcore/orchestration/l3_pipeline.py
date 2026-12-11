@@ -8,6 +8,10 @@ merge can use a calculated series (Ta merging Ta_SONIC_Av) without stating
 any order:
 
 1. Ta_SONIC_Av from Tv_SONIC_Av, using the merged AH (pulls the AH merge);
+   then CO2_IRGA_Av, the CO2 dry mole fraction from CO2c_IRGA_Av, ps and the
+   merged AH, with Ta from the site's co2 Ta sources, first available wins (a
+   mole fraction the logger logged itself comes first; L1's moist-air one,
+   which carries calculated_from in its instrument history, is replaced);
 2. fluxes from the L2 covariances (pulls the Ta and AH merges): 2D rotation,
    Massman, Fh from Fhv, Fe, Fco2, WPL (open-path IRGAs only), per IRGA period;
 3. each final flux merged from the calculated and the ingested series in the
@@ -96,7 +100,10 @@ class _L3Builder:
         self.n = ds.sizes["time"]
         self.out: dict[str, _Output] = {}
         self._building: set[str] = set()
-        self._calculated = {"Ta_SONIC_Av": self._ta_sonic}
+        self._calculated = {
+            "Ta_SONIC_Av": self._ta_sonic,
+            "CO2_IRGA_Av": self._co2_irga,
+        }
         self._registry = build_canonical_quantity_registry()
 
     # -- access -------------------------------------------------------------
@@ -118,8 +125,8 @@ class _L3Builder:
         if name in self._building:
             return self.l2(name)
         if name in self.config.series:
-            self._merge(name)
-            return self.out[name].values
+            self._merge(name)  # writes nothing if no source is available
+            return self.out[name].values if name in self.out else None
         if name in self._calculated:
             self._calculated[name]()
             return self.out[name].values if name in self.out else None
@@ -181,6 +188,53 @@ class _L3Builder:
             "l3_calculation": "Ta from Tv_SONIC_Av and AH (PyFluxPro's TaFromTv)",
         }
         self.out["Ta_SONIC_Av"] = _Output(values, _missing_flags(values), attrs)
+
+    def _co2_irga(self) -> None:
+        logged = self.l2("CO2_IRGA_Av")
+        if logged is not None and _is_calculated(self.ds["CO2_IRGA_Av"]):
+            logged = None  # L1's moist-air mole fraction: replaced here
+        CO2c, ps, AH = self.l2("CO2c_IRGA_Av"), self.get("ps"), self.get("AH")
+        ta_names = self._co2_ta_order()
+        Ta_sources = [(n, self.get(n)) for n in ta_names]
+        Ta_sources = [(n, v) for n, v in Ta_sources if v is not None]
+        if CO2c is None or ps is None or AH is None or not Ta_sources:
+            if logged is None:
+                logger.warning("CO2_IRGA_Av not calculated: no CO2c, ps, AH or Ta")
+                return
+            values, flags, how = logged, _missing_flags(logged), "logged"
+        else:
+            Ta, ta_flags = _first_available(np.vstack([v for _, v in Ta_sources]))
+            VP = calc.calculate_VP_from_AH(AH=AH, Ta=Ta)
+            dry = calc.calculate_CO2_dry_mole_fraction(CO2c=CO2c, Ta=Ta, ps=ps, VP=VP)
+            dry = np.where(np.isfinite(dry), dry, np.nan)
+            dry_flags = np.where(np.isnan(dry), L3_FLAG_CODES["missing"], ta_flags)
+            how = (
+                "dry mole fraction from CO2c_IRGA_Av, ps, AH and Ta ("
+                + ", then ".join(n for n, _ in Ta_sources)
+                + ")"
+            )
+            if logged is None:
+                values, flags = dry, dry_flags
+            else:
+                values, flags = _first_available(np.vstack([logged, dry]))
+                how = f"logged, then {how}"
+        attrs = {
+            **self.attrs_of("CO2c_IRGA_Av" if CO2c is not None else "CO2_IRGA_Av"),
+            **self.base_attrs("CO2"),
+            "l3_calculation": how,
+        }
+        self.out["CO2_IRGA_Av"] = _Output(values, flags, attrs)
+
+    def _co2_ta_order(self) -> list[str]:
+        """Ta for the CO2 mole fraction: the site's co2 Ta sources, in order."""
+        return list(self.config.co2_ta)
+
+    def heights(self) -> dict[str, float | None]:
+        return {
+            v: self.ds[v].attrs.get("height")
+            for v in self.ds.data_vars
+            if not v.endswith("_QCFlag") and v != "crs"
+        }
 
     # -- 2: fluxes from covariances ---------------------------------------------
 
@@ -387,6 +441,7 @@ class _L3Builder:
         # Divisions by a zero flux or wind speed give inf, set to NaN on output.
         with np.errstate(divide="ignore", invalid="ignore"):
             self.get("Ta_SONIC_Av")
+            self.get("CO2_IRGA_Av")
             self.merge_fluxes()
             self.soil()
             self.dependents()
@@ -460,6 +515,15 @@ def _average(stack: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     total = np.where(finite, stack, 0.0).sum(axis=0)
     values = np.where(count > 0, total / np.maximum(count, 1), np.nan)
     return values, np.where(count > 0, 0, L3_FLAG_CODES["missing"])
+
+
+def _is_calculated(var: xr.DataArray) -> bool:
+    """Whether any period of the variable's instrument history was calculated."""
+    return any(
+        period.get("calculated_from")
+        for role in var.attrs.get("instrument_history") or []
+        for period in role.get("periods", [])
+    )
 
 
 def _missing_flags(values) -> np.ndarray:

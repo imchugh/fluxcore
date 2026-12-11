@@ -2,7 +2,7 @@
 #
 # Copy to {site_name}.yml in the caller's L3 config directory (TERN:
 # site_configs/operational/L3/). A site with no file gets the defaults, and so no
-# soil_arrays: no L3 Fg, Ts or Sws.
+# series, co2 or soil_arrays: no L3 met series, CO2, Fg, Ts or Sws.
 # Give only what differs. Every key but `site` is optional.
 #
 # This file holds processing CHOICES only. Site and installation FACTS (canopy
@@ -43,13 +43,22 @@ soil_arrays:
     Sws: [Sws_0.05ma]
     comment: array b has no moisture sensor; a's stands in
 
-# Series that differ from the default rules. Each is either merge (first
-# available source wins, in order) or average (mean of the available sources).
-# Defaults: met and radiation merged per merge_order in _l3_defaults.yml. An entry
-# here replaces that series' default whole. Sources must be L2 variables (or
-# Ta_SONIC_Av, which L3 calculates). Fco2/Fe/Fh/Fm/ustar can't appear here
+# Ta for the CO2 dry mole fraction (from CO2c_IRGA_Av, ps and the merged AH),
+# first available wins. No default: without it L3 calculates no CO2 (a CO2 mole
+# fraction the logger logged itself still passes through). Typically a probe at
+# EC height, then the sonic (Ta_SONIC_Av, which L3 calculates), then other probes.
+co2:
+  Ta: [Ta_20m, Ta_SONIC_Av, Ta_2m]
+
+# The series L3 builds, and nothing else: no default. Each is either merge
+# (first available source wins, in order) or average (mean of the available
+# sources). Sources must be L2 variables (or Ta_SONIC_Av / CO2_IRGA_Av, which L3
+# calculates). The fluxes need Ta and AH. Fco2/Fe/Fh/Fm/ustar can't appear here
 # (flux_preference decides them), nor Fg/Ts/Sws (soil_arrays builds them).
 series:
+  Ta: {merge: [Ta_20m, Ta_2m, Ta_SONIC_Av]}
+  AH: {merge: [AH_IRGA_Av, AH_20m, AH_2m]}
+  CO2: {merge: [CO2_IRGA_Av]}
   Ws:
     merge: [Ws_SONIC_Av]
     comment: slow anemometers sit in the canopy wake

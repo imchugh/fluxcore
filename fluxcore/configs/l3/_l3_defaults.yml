@@ -3,7 +3,8 @@
 # L3 is a lightweight PyFluxPro-style backstop: it calculates fluxes from the L2
 # covariances where those exist, picks each final flux from the calculated or the
 # ingested series by `flux_preference`, merges/averages the met and soil series, and
-# corrects Fg for heat storage. A site's own L3 file holds only processing choices
+# corrects Fg for heat storage. The met series and soil arrays have no defaults:
+# each site lists its own. A site's own L3 file holds only processing choices
 # over this. Site and installation facts come from the L2 store's attrs (set at L1
 # from the network's metadata); the default_* values below stand in where a fact is
 # absent, and the resolved config records that they did.
@@ -37,24 +38,6 @@ default_separation:
 default_soil:
   bulk_density: 1600     # kg/m^3
   organic_content: 0.01  # mass fraction
-
-# Merge preference for the L3 met series. Each entry is an ordered list of source
-# classes: IRGA / SONIC = the instrument's own *_IRGA_Av / *_SONIC_Av series; slow =
-# every unqualified sensor of that quantity, nearest the flux height first (ties:
-# unlettered before lettered, then by name). Ta_SONIC_Av is calculated by L3 from
-# Tv_SONIC_Av. Radiation and soil series need no entry: see l3_config_schema.
-merge_order:
-  Ta: [slow, SONIC]
-  RH: [slow]
-  AH: [IRGA, slow]
-  CO2: [IRGA]
-  Ws: [SONIC, slow]
-  Wd: [SONIC, slow]
-  Fsd: [slow]
-  Fsu: [slow]
-  Fld: [slow]
-  Flu: [slow]
-  Fn: [slow]
 
 # Instrument path dimensions for the Massman correction (m), from PyFluxPro's
 # constants.instruments, keyed by this network's instrument names. An IRGA not

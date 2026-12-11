@@ -343,6 +343,23 @@ class CalculationsTestCase(unittest.TestCase):
             {f.__name__ for f in calculations.CALCULATION_REGISTRY.values()},
         )
 
+    def test_co2_dry_mole_fraction(self):
+        args = {
+            "CO2c": np.array([720.0]),
+            "Ta": np.array([20.0]),
+            "ps": np.array([100.0]),
+        }
+        moist = calculations.calculate_CO2_mole_fraction(**args)
+        # No water vapour: dry and moist agree; with it, dry is larger by ps/(ps-VP).
+        np.testing.assert_allclose(
+            calculations.calculate_CO2_dry_mole_fraction(**args, VP=np.array([0.0])),
+            moist,
+        )
+        np.testing.assert_allclose(
+            calculations.calculate_CO2_dry_mole_fraction(**args, VP=np.array([2.0])),
+            moist * 100.0 / 98.0,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

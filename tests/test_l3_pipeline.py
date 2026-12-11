@@ -87,9 +87,20 @@ ARRAYS = {
 }
 
 
+# What the seeding tool drafts for the fixture.
+SERIES = {
+    "Ta": {"merge": ["Ta_2m", "Ta_SONIC_Av"]},
+    "AH": {"merge": ["AH_IRGA_Av"]},
+    "CO2": {"merge": ["CO2_IRGA_Av"]},
+}
+CO2 = {"Ta": ["Ta_SONIC_Av", "Ta_2m"]}
+
+
 def _run(ds=None, **schema):
     ds = _l2() if ds is None else ds
-    schema = L3ConfigSchema(site="Test", **{"soil_arrays": ARRAYS, **schema})
+    schema = L3ConfigSchema(
+        site="Test", **{"soil_arrays": ARRAYS, "series": SERIES, "co2": CO2, **schema}
+    )
     defaults = load_l3_defaults()
     config = resolve_l3_config_from_dataset(schema, ds, defaults=defaults)
     return l3_pipeline.apply_l3(ds, config, defaults), config
@@ -206,6 +217,75 @@ class L3PipelineTestCase(unittest.TestCase):
         out, _ = _run(_l2(Fh=np.full(N, 5000.0)), flux_preference="ingested")
         self.assertTrue(np.all(_v(out, "Fh_QCFlag") == L3_FLAG_CODES["range_check"]))
         self.assertTrue(np.all(np.isnan(_v(out, "Fh"))))
+
+    def _derived_co2(self, **overrides):
+        ds = _l2(**overrides)
+        ds["CO2_IRGA_Av"].attrs["instrument_history"] = [
+            {
+                "role": None,
+                "periods": [
+                    {
+                        "instrument": "LI-COR LI-7500RS",
+                        "start": None,
+                        "end": None,
+                        "calculated_from": ["CO2c_IRGA_Av", "Ta_2m", "ps"],
+                    }
+                ],
+            }
+        ]
+        return ds
+
+    def test_co2_dry_mole_fraction_replaces_l1s(self):
+        # The EC-height probe (20 m, as the IRGA) first; then the sonic, then
+        # the 2 m probe (further off than the tolerance).
+        Ta_20m = np.full(N, 23.0)
+        Ta_20m[[3, 5]] = np.nan
+        Tv = np.full(N, 26.0)
+        Tv[5] = np.nan
+        out, _ = _run(
+            self._derived_co2(Ta_20m=Ta_20m, Ta_2m=np.full(N, 25.0), Tv_SONIC_Av=Tv),
+            co2={"Ta": ["Ta_20m", "Ta_SONIC_Av", "Ta_2m"]},
+        )
+        co2, flags = _v(out, "CO2_IRGA_Av"), _v(out, "CO2_IRGA_Av_QCFlag")
+        Ta = np.full(N, 23.0)
+        Ta[3] = _v(out, "Ta_SONIC_Av")[3]
+        Ta[5] = 25.0  # neither probe at EC height nor sonic: the 2 m probe
+        VP = calc.calculate_VP_from_AH(AH=10.0, Ta=Ta)
+        np.testing.assert_allclose(
+            co2,
+            calc.calculate_CO2_dry_mole_fraction(CO2c=720.0, Ta=Ta, ps=100.0, VP=VP),
+        )
+        self.assertEqual(flags[3], FALLBACK)
+        self.assertEqual(flags[5], FALLBACK)
+        self.assertEqual(set(flags[[0, 1, 2, 4, 6, 7]]), {0})
+        # Dry: above the moist-air mole fraction L1 derived.
+        moist = calc.calculate_CO2_mole_fraction(CO2c=720.0, Ta=Ta, ps=100.0)
+        self.assertTrue(np.all(co2 > moist))
+        np.testing.assert_allclose(_v(out, "CO2"), co2)
+        self.assertIn(
+            "Ta_20m, then Ta_SONIC_Av, then Ta_2m", out["CO2"].attrs["l3_calculation"]
+        )
+
+    def test_logged_co2_kept_and_gap_filled(self):
+        logged = np.full(N, 400.0)
+        logged[2] = np.nan
+        out, _ = _run(_l2(CO2_IRGA_Av=logged))  # no calculated_from: logged
+        co2, flags = _v(out, "CO2_IRGA_Av"), _v(out, "CO2_IRGA_Av_QCFlag")
+        self.assertEqual(co2[0], 400.0)
+        self.assertEqual(flags[2], FALLBACK)
+        self.assertTrue(np.isfinite(co2[2]))
+
+    def test_no_co2_entry_no_calculated_co2(self):
+        out, _ = _run(self._derived_co2(), co2=None)
+        # L1's moist value passes through untouched; nothing L3 calculated.
+        self.assertNotIn("l3_calculation", out["CO2_IRGA_Av"].attrs)
+        self.assertNotIn("CO2_IRGA_Av_QCFlag", out)
+
+    def test_only_listed_series_are_built(self):
+        out, _ = _run(series={"AH": {"merge": ["AH_IRGA_Av"]}})
+        self.assertNotIn("Ta", out)
+        # No Ta series: no calculated fluxes, so the logger's are used.
+        self.assertEqual(out["Fco2"].attrs["l3_merge"], "ingested")
 
     def test_provenance_attrs(self):
         out, _ = _run()

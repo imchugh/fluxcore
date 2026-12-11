@@ -9,6 +9,12 @@ used, not even to fill gaps (e.g. a logger flux without the WPL correction).
 L3 also merges and averages the met series, and builds Fg, Ts and Sws from the
 site's soil arrays, correcting Fg for heat storage.
 
+The met series have no default either: L3 builds exactly the `series` a site
+lists (merge: the first source reporting wins; average: the mean of those
+reporting), and calculates the CO2 dry mole fraction with the Ta sources its
+`co2` entry lists, first available wins. A site with no `co2` entry gets no
+calculated CO2 (a logged CO2 mole fraction passes through).
+
 Soil arrays have no default. Each names one heat flux plate and the Ts and Sws
 sensors that go with it (each an ordered list: the first reporting sensor
 wins, so another array's sensor can stand in for a missing or failed one).
@@ -62,7 +68,7 @@ L3_DEFAULTS_DIR = CONFIG_PATH / "l3"
 FLUX_QUANTITIES = ("Fco2", "Fe", "Fh", "Fm", "ustar")
 SOIL_QUANTITIES = ("Ts", "Sws", "Fg")
 # Series L3 calculates itself, keyed to the L2 variable each needs.
-L3_CALCULATED = {"Ta_SONIC_Av": "Tv_SONIC_Av"}
+L3_CALCULATED = {"Ta_SONIC_Av": "Tv_SONIC_Av", "CO2_IRGA_Av": "CO2c_IRGA_Av"}
 # L2 variables the flux calculation needs (2D rotation, Massman, WPL).
 FLUX_CALCULATION_INPUTS = (
     "Ux_SONIC_Av", "Uy_SONIC_Av", "Uz_SONIC_Av",
@@ -144,6 +150,30 @@ class SeriesSpec(BaseModel):
         return self.merge if self.merge is not None else self.average
 
 
+class Co2Spec(BaseModel):
+    """How L3 calculates the CO2 dry mole fraction: the Ta sources, in order."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    Ta: list[str]
+    comment: str | None = None
+
+    @field_validator("Ta")
+    @classmethod
+    def check_ta(cls, v):
+        """At least one source, each an air temperature."""
+        if not v:
+            raise ValueError("co2 Ta must list at least one source")
+        for name in v:
+            try:
+                quantity = parse_variable_name(name).quantity
+            except VariableNameParseError as e:
+                raise ValueError(f"co2 Ta: {name!r} is not a variable name") from e
+            if quantity != "Ta":
+                raise ValueError(f"co2 Ta: {name!r} is not an air temperature")
+        return v
+
+
 class SoilArray(BaseModel):
     """One soil microsite: a heat flux plate and the sensors that go with it.
 
@@ -191,6 +221,7 @@ class L3ConfigSchema(BaseModel):
     drop_ingested: list[str] = []
     correct_fg_for_storage: bool = True
     soil_arrays: dict[str, SoilArray] = {}
+    co2: Co2Spec | None = None
     series: dict[str, SeriesSpec] = {}
 
     @field_validator("series", "soil_arrays", mode="before")
@@ -320,6 +351,8 @@ class SiteL3Config:
     soil: SoilProperties
     # The site's soil microsites; empty: no L3 Fg, Ts or Sws.
     soil_arrays: dict[str, SoilArray]
+    # Ta sources for the CO2 dry mole fraction; empty: CO2 not calculated.
+    co2_ta: tuple[str, ...]
     series: dict[str, SeriesSpec]
 
     @property
@@ -358,53 +391,6 @@ def _parsed(names: Iterable[str]) -> dict:
         if p.variable_type_id is None:
             out[name] = p
     return out
-
-
-def default_series(
-    heights: Mapping[str, float | None],
-    flux_height: float | None,
-    merge_order: Mapping[str, list[str]],
-) -> dict[str, SeriesSpec]:
-    """Derive the default L3 series from the available variables.
-
-    Met and radiation, merged in merge_order's class order. Soil has no
-    default: Fg, Ts and Sws come from the site's soil_arrays. A series that
-    would merely copy a same-named variable is left out.
-    """
-    parsed = _parsed(heights)
-    series: dict[str, SeriesSpec] = {}
-
-    def slow_key(name):
-        h = heights.get(name)
-        p = parsed[name]
-        dist = (
-            abs(h - flux_height)
-            if h is not None and flux_height is not None
-            else math.inf
-        )
-        return (dist, bool(p.horizontal_location or p.replicate), name)
-
-    for q, order in merge_order.items():
-        sources: list[str] = []
-        for cls in order:
-            if cls == "slow":
-                slow = [
-                    n
-                    for n, p in parsed.items()
-                    if p.quantity == q
-                    and p.qualifier is None
-                    and p.statistic_id in (None, "Av")
-                ]
-                sources += sorted(slow, key=slow_key)
-            else:
-                name = f"{q}_{cls}_Av"
-                if name in heights or L3_CALCULATED.get(name) in heights:
-                    sources.append(name)
-        if sources and sources != [q]:
-            series[q] = SeriesSpec(merge=sources)
-
-    # Drop identity copies (a one-source series named after its source).
-    return {k: s for k, s in series.items() if s.sources != [k]}
 
 
 def _flux_height(heights: Mapping[str, float | None]) -> float | None:
@@ -539,7 +525,6 @@ def resolve_l3_config(
 
     soil = _resolve_soil(attrs, defaults)
 
-    series = default_series(heights, _flux_height(heights), defaults["merge_order"])
     known = set(heights) | {k for k, src in L3_CALCULATED.items() if src in heights}
     unknown_sources = {
         f"{target}: {src}"
@@ -547,11 +532,12 @@ def resolve_l3_config(
         for src in spec.sources
         if src not in known
     }
+    co2_ta = tuple(schema.co2.Ta) if schema.co2 else ()
+    unknown_sources |= {f"co2 Ta: {src}" for src in co2_ta if src not in known}
     if unknown_sources:
         raise ValueError(
-            f"{site}: L3 series sources not in the L2 store: {sorted(unknown_sources)}"
+            f"{site}: L3 sources not in the L2 store: {sorted(unknown_sources)}"
         )
-    series.update(schema.series)
 
     unknown_soil = {
         f"{key}: {src}"
@@ -576,7 +562,8 @@ def resolve_l3_config(
         correct_fg_for_storage=schema.correct_fg_for_storage,
         soil=soil,
         soil_arrays=dict(schema.soil_arrays),
-        series=series,
+        co2_ta=co2_ta,
+        series=dict(schema.series),
     )
 
     geometry_defaulted = [d for d in config.defaulted if d != "soil"]
