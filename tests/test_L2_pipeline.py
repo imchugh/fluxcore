@@ -10,6 +10,7 @@ from fluxcore.domain.flags import FLAG_CODES
 from fluxcore.orchestration import L2_pipeline
 from fluxcore.services.metadata import L2_config_schema
 from fluxcore.services.metadata.L2_config_schema import (
+    ExcludeDatesSpec,
     RangeCheckSpec,
     SiteQCConfig,
     VariableQCSpec,
@@ -66,6 +67,29 @@ class ApplyQCTestCase(unittest.TestCase):
         flags = out["Ta_Av_QCFlag"].squeeze(("latitude", "longitude")).values
         self.assertEqual(flags[3], FLAG_CODES["range_check"])
         self.assertEqual(flags[0], 0)
+
+    def test_checks_run_recorded_in_attrs(self):
+        ds = _build_dataset()
+        qc_config = SiteQCConfig(
+            site_name="TestSite",
+            variables={
+                "Ta_Av": VariableQCSpec(
+                    range_check=RangeCheckSpec(lower=-10, upper=50),
+                    exclude_dates=[
+                        ExcludeDatesSpec(start="2024-01-01 01:00", comment="why")
+                    ],
+                ),
+                "Fco2": VariableQCSpec(dependency_check=["Ta_Av"]),
+            },
+        )
+        out = L2_pipeline.apply_qc(ds, qc_config)
+        ta = out["Ta_Av"].attrs
+        self.assertEqual(ta["range_check"], "-10.0,50.0")
+        self.assertEqual(ta["exclude_dates"], "2024-01-01 01:00,")
+        self.assertNotIn("dependency_check", ta)
+        self.assertEqual(out["Fco2"].attrs["dependency_check"], "Ta_Av")
+        for key in ("range_check", "exclude_dates", "dependency_check"):
+            self.assertIn(key, L2_pipeline.QC_ATTRS)
 
     def test_unconfigured_variable_passes_through(self):
         ds = _build_dataset()

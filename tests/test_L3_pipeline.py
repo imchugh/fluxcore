@@ -151,6 +151,13 @@ class L3PipelineTestCase(unittest.TestCase):
         # Fluxes not listed still fill from the logger.
         self.assertEqual(out["Fh"].attrs["l3_merge"], "calculated, ingested")
 
+    def test_L2_qc_attrs_not_carried_into_L3(self):
+        ds = _l2()
+        ds["Fh"].attrs.update(range_check="-100,600", linear_correction=",,1.1,0")
+        out, _ = _run(ds, flux_preference="ingested")
+        self.assertNotIn("range_check", out["Fh"].attrs)
+        self.assertNotIn("linear_correction", out["Fh"].attrs)
+
     def test_ingested_preference_keeps_logger_fluxes(self):
         out, _ = _run(flux_preference="ingested")
         np.testing.assert_array_equal(_v(out, "Fh"), np.full(N, 180.0))

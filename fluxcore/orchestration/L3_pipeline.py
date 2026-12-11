@@ -37,6 +37,7 @@ import xarray as xr
 
 from fluxcore.domain.constants import CO2_MOL_MASS
 from fluxcore.domain.flags import FLAG_CODES, L3_FLAGS, flag_attrs
+from fluxcore.orchestration.L2_pipeline import QC_ATTRS
 from fluxcore.services.data import calculations as calc
 from fluxcore.services.metadata import L2_config_schema
 from fluxcore.services.metadata.canonical_quantity_registry import (
@@ -460,7 +461,7 @@ def apply_l3(ds: xr.Dataset, config: SiteL3Config, defaults: dict) -> xr.Dataset
             if stale in ds:
                 ds = ds.drop_vars(stale)
         ds[name] = (dims, o.values.reshape(shape))
-        ds[name].attrs = o.attrs
+        ds[name].attrs = {k: v for k, v in o.attrs.items() if k not in QC_ATTRS}
         ds[f"{name}_QCFlag"] = (dims, o.flags.reshape(shape))
         ds[f"{name}_QCFlag"].attrs = {
             "long_name": f"{name} QC flag",
@@ -517,8 +518,6 @@ def _combined_attrs(attr_list: list[dict], names: list[str]) -> dict:
         }
         if len(values) > 1:
             attrs.pop(key, None)
-    for key in ("absolute_correction", "linear_correction", "wd_offset"):
-        attrs.pop(key, None)
     return attrs
 
 

@@ -49,9 +49,15 @@ def apply_qc(
     defaults. Defaults therefore take part in dependency resolution like any
     other entry: a default range_check on Diag_SONIC is visible to every
     dependency_check that names it.
+
+    Each configured variable records what ran on it in its attrs (QC_ATTRS):
+    the corrections applied and the resolved checks, so the store shows what
+    L2 did without the configs or this code.
     """
     ds = ds.copy()
     corrected = _apply_corrections(ds, qc_config)
+    for var_name, spec in qc_config.variables.items():
+        ds[var_name].attrs.update(_describe_checks(spec))
     resolved_bad: dict[str, pd.Series] = {}
 
     for var_name in qc_config.dependency_graph_order():
@@ -151,6 +157,46 @@ def _apply_corrections(ds: xr.Dataset, qc_config: SiteQCConfig) -> dict[str, pd.
             ds[var_name].attrs.update(attrs)
             corrected[var_name] = changed
     return corrected
+
+
+# The per-variable attrs that record what L2 did: the corrections applied
+# (written by _apply_corrections) and the checks run (_describe_checks), each
+# named as in the L2 config. L3 drops them from its outputs.
+QC_ATTRS = (
+    "absolute_correction",
+    "linear_correction",
+    "wd_offset",
+    "range_check",
+    "exclude_dates",
+    "dependency_check",
+    "flag_check",
+    "mad_filter",
+)
+
+
+def _describe_checks(spec) -> dict[str, str]:
+    """The checks a resolved spec runs, as attrs: the record of what ran.
+
+    The spec is resolved (site config over the defaults, absent sources
+    dropped), so these are the checks applied, not the ones configured.
+    """
+    attrs = {}
+    if spec.range_check is not None:
+        attrs["range_check"] = f"{spec.range_check.lower},{spec.range_check.upper}"
+    if spec.exclude_dates is not None:
+        attrs["exclude_dates"] = _describe(spec.exclude_dates)
+    if spec.dependency_check is not None:
+        attrs["dependency_check"] = ",".join(spec.dependency_check)
+    if spec.flag_check is not None:
+        attrs["flag_check"] = (
+            f"source={','.join(spec.flag_check.source)};"
+            f"reject={','.join(str(r) for r in spec.flag_check.reject)}"
+        )
+    if spec.mad_filter is not None:
+        attrs["mad_filter"] = ";".join(
+            f"{k}={v}" for k, v in spec.mad_filter.model_dump().items()
+        )
+    return attrs
 
 
 def _describe(windows, *fields: str) -> str:
