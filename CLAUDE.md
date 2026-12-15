@@ -15,7 +15,13 @@ directory-layout templating, no metadata services, no site names resolved
 to configs, no scheduling. Every location is a plain argument; every
 network-specific input arrives as a contract object or argument built by
 an adapter. `tests/test_self_contained.py` enforces that every first-party
-import stays inside `fluxcore`.
+import stays inside `fluxcore`, and that fluxcore calls out to nothing and
+uses only what it is passed (`StandaloneTestCase`, 2026-12-15): no network or
+subprocess modules, no environment variables, no working- or home-directory
+lookups, no fixed paths, temporary files only beside their targets, and
+`__file__` only in `domain/constants.py` (the packaged defaults). `ALLOWED`
+lists the one exception (`run_from_file` expanding `~` in a directory its
+control file names) and fails once an entry no longer matches.
 
 **Scope rule: fluxcore is a processing core, not a toolbox.** Its public
 surface is the entry points and contract objects below, plus introspection of
