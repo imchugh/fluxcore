@@ -4,8 +4,9 @@
 
 `fluxcore` is the network-agnostic eddy covariance processing core, extracted
 2026-10-14 (with history, via `git filter-repo`) from the TERN-EP flux data
-pipeline (`imchugh/TERN-EP_flux_data_pipeline`), which now depends on it via
-an editable install. It turns raw logger files into per-site, per-level Zarr
+pipeline, now TERN-EP's system repo (`imchugh/TERN-EP_data_system`, local
+`/opt/TERN_EP/ep_system`; renamed 2026-12-15 from `TERN-EP_flux_data_pipeline`),
+which depends on it via an editable install. It turns raw logger files into per-site, per-level Zarr
 stores: L1 = homogenisation, L2 = QC (a PyFluxPro port), L3 = flux
 calculation, merges and the Fg storage correction (a lightweight PyFluxPro
 port, built 2026-12-10). NetCDF is an export format only.
