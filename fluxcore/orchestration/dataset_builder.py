@@ -28,7 +28,11 @@ from fluxcore.services.metadata.variable_registry import (
     group_by_canonical_name,
 )
 
-ATTRS_SUBSET = [
+# Site facts every store carries as global attrs, from the SiteMetadata. The
+# store holds all that processing reads (L3 takes canopy height and soil from
+# here); each NetCDF builder exports its own subset (NC_SITE_ATTRS in
+# build_L1_nc / build_L2_nc).
+STORE_SITE_ATTRS = [
     "site_name",
     "fluxnet_id",
     "latitude",
@@ -98,7 +102,7 @@ def _apply_global_metadata(
     ctx: SiteContext,
 ) -> xr.Dataset:
 
-    for attr in ATTRS_SUBSET:
+    for attr in STORE_SITE_ATTRS:
         value = ctx.metadata.get(attr)
         if value is None:
             continue

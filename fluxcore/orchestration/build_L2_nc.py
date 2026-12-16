@@ -2,13 +2,31 @@
 """Export step: write a site's L2 Zarr store out as annual NetCDF files.
 
 The L2 store is already QC-flagged, masked and attributed, so this is the
-same per-year export as L1's (build_L1_nc.export_store).
+same per-year export as L1's (build_L1_nc.export_store), with its own choice
+of the store's site facts (NC_SITE_ATTRS).
 """
 
 import pathlib
+from collections.abc import Iterable
 
 from fluxcore.orchestration.build_L1_nc import export_store
 from fluxcore.orchestration.build_L2_zarr import PROCESSING_LEVEL
+
+# The store's site facts an L2 NetCDF file carries (see build_L1_nc).
+NC_SITE_ATTRS = (
+    "site_name",
+    "fluxnet_id",
+    "latitude",
+    "longitude",
+    "elevation",
+    "time_step",
+    "time_zone",
+    "canopy_height",
+    "tower_height",
+    "soil",
+    "vegetation",
+    "date_commissioned",
+)
 
 
 def build_from_zarr(
@@ -17,6 +35,7 @@ def build_from_zarr(
     output_dir: pathlib.Path | str,
     year: int | None = None,
     global_attrs: dict | None = None,
+    site_attrs: Iterable[str] | None = None,
 ) -> list[pathlib.Path]:
     """Build L2 NetCDF files for a site by reading from its L2 Zarr store.
 
@@ -28,6 +47,7 @@ def build_from_zarr(
         year: if provided, only build that calendar year's file.
         global_attrs: extra global attributes to (re)stamp on every file
             (see dataset_finishing.assign_global_attrs).
+        site_attrs: the store's site facts to keep (default NC_SITE_ATTRS).
 
     Returns:
         List of paths to files written.
@@ -39,4 +59,5 @@ def build_from_zarr(
         level=PROCESSING_LEVEL,
         year=year,
         global_attrs=global_attrs,
+        site_attrs=NC_SITE_ATTRS if site_attrs is None else site_attrs,
     )

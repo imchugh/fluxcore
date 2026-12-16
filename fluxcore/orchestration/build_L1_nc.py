@@ -9,12 +9,16 @@ exporter that build_L2_nc uses too.
 
 Every file gets the network-agnostic global attributes in
 configs/nc_global_attrs.yml, overlaid per key by a caller's `global_attrs`
-(see dataset_finishing.assign_global_attrs). Directories are arguments;
-site_name is used only for file naming.
+(see dataset_finishing.assign_global_attrs). Of the site facts the store
+carries (dataset_builder.STORE_SITE_ATTRS), a file keeps only its builder's
+NC_SITE_ATTRS, or the caller's `site_attrs`: the store holds what processing
+needs, the file what its readers need. Directories are arguments; site_name
+is used only for file naming.
 """
 
 import datetime
 import pathlib
+from collections.abc import Iterable
 
 import numpy as np
 import pandas as pd
@@ -23,12 +27,31 @@ import xarray as xr
 from fluxcore.domain.constants import DATA_TIME_FORMAT, NC_ENCODING
 from fluxcore.infrastructure import file_io
 from fluxcore.orchestration import incremental_zarr
+from fluxcore.orchestration.dataset_builder import STORE_SITE_ATTRS
 from fluxcore.orchestration.dataset_finishing import (
     assign_coverage_attrs,
     assign_global_attrs,
     non_dim_variables,
 )
 from fluxcore.services.metadata.instrument_history import InstrumentHistory
+
+# The store's site facts an L1 NetCDF file carries (descriptive and
+# locational; processing-only facts such as the soil properties stay in the
+# store).
+NC_SITE_ATTRS = (
+    "site_name",
+    "fluxnet_id",
+    "latitude",
+    "longitude",
+    "elevation",
+    "time_step",
+    "time_zone",
+    "canopy_height",
+    "tower_height",
+    "soil",
+    "vegetation",
+    "date_commissioned",
+)
 
 
 def get_ds_years(ds):
@@ -42,6 +65,7 @@ def build_from_zarr(
     output_dir: pathlib.Path | str,
     year: int | None = None,
     global_attrs: dict | None = None,
+    site_attrs: Iterable[str] | None = None,
 ) -> list[pathlib.Path]:
     """Build L1 NetCDF files for a site by reading from its Zarr store.
 
@@ -57,6 +81,7 @@ def build_from_zarr(
         year: if provided, only build that calendar year's file.
         global_attrs: extra global attributes to (re)stamp on every file
             (see assign_global_attrs).
+        site_attrs: the store's site facts to keep (default NC_SITE_ATTRS).
 
     Returns:
         List of paths to files written.
@@ -68,6 +93,7 @@ def build_from_zarr(
         level="L1",
         year=year,
         global_attrs=global_attrs,
+        site_attrs=NC_SITE_ATTRS if site_attrs is None else site_attrs,
     )
 
 
@@ -76,6 +102,7 @@ def export_store(
     zarr_dir: pathlib.Path | str,
     output_dir: pathlib.Path | str,
     level: str,
+    site_attrs: Iterable[str],
     year: int | None = None,
     global_attrs: dict | None = None,
 ) -> list[pathlib.Path]:
@@ -83,8 +110,10 @@ def export_store(
 
     Shared by the L1 and L2 exporters: {site_name}_{level}.zarr in,
     {site_name}_{year}_{level}.nc out, one file per calendar year (or only
-    `year`).
+    `year`). Of the store's site facts (STORE_SITE_ATTRS) only `site_attrs`
+    are kept; other global attrs pass through.
     """
+    dropped = set(STORE_SITE_ATTRS) - set(site_attrs)
     store_path = incremental_zarr.store_path_for(site_name, zarr_dir, level)
 
     ds = xr.open_zarr(store_path).load()
@@ -100,6 +129,7 @@ def export_store(
     written = []
     for ds_year in years:
         year_ds = slice_year_from_store(ds=ds, year=ds_year)
+        year_ds.attrs = {k: v for k, v in year_ds.attrs.items() if k not in dropped}
         file_path = output_dir / f"{site_name}_{ds_year}_{level}.nc"
         file_io.write_netcdf(ds=year_ds, file_path=file_path, time_units=NC_ENCODING)
         written.append(file_path)

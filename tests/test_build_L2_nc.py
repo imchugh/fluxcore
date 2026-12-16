@@ -137,6 +137,32 @@ class BuildL2NcTestCase(unittest.TestCase):
         self.assertEqual(out.attrs["site_name"], "TestSite")
         out.close()
 
+    def test_store_only_site_facts_are_not_exported(self):
+        # The store carries every site fact processing reads; the file only
+        # its builder's NC_SITE_ATTRS (or the caller's site_attrs).
+        ds = _build_l2_dataset()
+        ds.attrs.update(soil_bulk_density=1400.0, latitude=-34.0, publisher_name="X")
+        self._write_l2(ds)
+
+        default = build_L2_nc.build_from_zarr(
+            "TestSite", zarr_dir=self.zarr_dir, output_dir=self.nc_dir, year=2020
+        )
+        with xr.open_dataset(default[0]) as out:
+            self.assertNotIn("soil_bulk_density", out.attrs)
+            self.assertEqual(out.attrs["latitude"], -34.0)
+            self.assertEqual(out.attrs["publisher_name"], "X")  # not a site fact
+
+        chosen = build_L2_nc.build_from_zarr(
+            "TestSite",
+            zarr_dir=self.zarr_dir,
+            output_dir=self.nc_dir,
+            year=2020,
+            site_attrs=["site_name", "soil_bulk_density"],
+        )
+        with xr.open_dataset(chosen[0]) as out:
+            self.assertEqual(out.attrs["soil_bulk_density"], 1400.0)
+            self.assertNotIn("latitude", out.attrs)
+
     def test_qc_flag_values_and_attrs_survive(self):
         ds = _build_l2_dataset()
         flagged_time = ds.time.values[5]
