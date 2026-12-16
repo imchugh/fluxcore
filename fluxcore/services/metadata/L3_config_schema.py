@@ -44,13 +44,17 @@ resolved config records that:
   `soil_organic_content` (mass fraction);
 - the flux variables' `height` attr (for zmd);
 - the IRGA periods of the CO2 covariance's instrument history, each of which
-  may carry `north_separation` / `east_separation` (m, IRGA relative to the
-  sonic, EddyPro convention).
+  may carry `north_separation` / `east_separation` / `vertical_separation`
+  (m, IRGA relative to the sonic, EddyPro convention; instrument_history's
+  SonicIrgaSeparation). The vertical offset is recorded but not yet used:
+  the Massman correction takes lateral separation only.
 
 Instrument-model constants (path dimensions, integrated head, closed path)
 are reference data in the defaults file, looked up by instrument name.
-`geometry_policy` decides what happens when Massman geometry would come from
-a default: allow (silently, recorded), flag (warn, recorded) or forbid (raise).
+`geometry_policy` decides what happens when a site fact would come from a
+default (Massman geometry: zmd and separation; and the soil properties, where
+Fg is storage-corrected): allow (silently, recorded), flag (warn, recorded)
+or forbid (raise).
 """
 
 import logging
@@ -114,7 +118,7 @@ class FluxPreference(StrEnum):
 
 
 class GeometryPolicy(StrEnum):
-    """What to do when Massman geometry would come from network defaults."""
+    """What to do when Massman geometry or soil properties would be defaulted."""
 
     ALLOW = "allow"
     FLAG = "flag"
@@ -355,6 +359,8 @@ class IrgaPeriod:
     lateral_separation: float
     longitudinal_separation: float
     separation_source: Provenance
+    # Recorded from the metadata; not used by the Massman correction.
+    vertical_separation: float | None = None
 
 
 @dataclass(frozen=True)
@@ -481,8 +487,10 @@ def _resolve_ranges(
 def _resolve_irga_period(period: Mapping, defaults: dict) -> IrgaPeriod:
     geometry = defaults["instrument_geometry"]
     instrument = period["instrument"]
+    vertical = None
     if all(period.get(k) is not None for k in SEPARATION_KEYS):
         north, east = (float(period[k]) for k in SEPARATION_KEYS)
+        vertical = period.get("vertical_separation")
         source = Provenance.METADATA
     elif instrument in geometry.get("integrated", []):
         north = east = 0.0
@@ -498,6 +506,7 @@ def _resolve_irga_period(period: Mapping, defaults: dict) -> IrgaPeriod:
         lateral_separation=math.hypot(north, east),
         longitudinal_separation=0.0,
         separation_source=source,
+        vertical_separation=None if vertical is None else float(vertical),
     )
 
 
@@ -547,7 +556,8 @@ def resolve_L3_config(
             soil_bulk_density, soil_organic_content).
         irga_history: the IRGA's instrument-history periods (attr form:
             instrument, start, end, optional north/east_separation).
-        geometry_policy: allow / flag / forbid default Massman geometry.
+        geometry_policy: allow / flag / forbid defaulted Massman geometry
+            and soil properties.
         defaults: the shared defaults (load_L3_defaults()), for tests.
     """
     defaults = defaults if defaults is not None else load_L3_defaults()
@@ -626,9 +636,8 @@ def resolve_L3_config(
         range_check=_resolve_ranges(schema, attrs, defaults),
     )
 
-    geometry_defaulted = [d for d in config.defaulted if d != "soil"]
-    if geometry_defaulted:
-        msg = f"{site}: Massman {'; '.join(geometry_defaulted)} from network defaults"
+    if config.defaulted:
+        msg = f"{site}: {'; '.join(config.defaulted)} from network defaults"
         if geometry_policy == GeometryPolicy.FORBID:
             raise ValueError(f"{msg}, which geometry_policy=forbid disallows")
         if geometry_policy == GeometryPolicy.FLAG:

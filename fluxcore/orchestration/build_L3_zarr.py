@@ -39,8 +39,8 @@ def build(
             the stores ({site}_L2.zarr in, {site}_L3.zarr out).
         output_dir: directory to write the L3 store into.
         l2_dir: directory containing the source L2 store.
-        geometry_policy: allow / flag / forbid Massman geometry from network
-            defaults (see L3_config_schema).
+        geometry_policy: allow / flag / forbid Massman geometry and soil
+            properties from network defaults (see L3_config_schema).
 
     Returns:
         Path to the L3 Zarr store written.

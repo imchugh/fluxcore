@@ -573,6 +573,7 @@ def _provenance_attrs(config: SiteL3Config) -> dict:
             "end": p.end,
             "apply_wpl": p.apply_wpl,
             "lateral_separation": p.lateral_separation,
+            "vertical_separation": p.vertical_separation,
             "separation_source": str(p.separation_source),
         }
 

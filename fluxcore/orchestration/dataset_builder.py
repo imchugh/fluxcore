@@ -18,6 +18,7 @@ from fluxcore.orchestration.dataframe_builder import build_dataframe_and_specs
 from fluxcore.orchestration.derived_quantities import DatasetBuildIntermediate
 from fluxcore.services.metadata.instrument_history import (
     InstrumentHistory,
+    SonicIrgaSeparation,
     instrument_uri_map,
 )
 from fluxcore.services.metadata.site_metadata_builder import SiteContext
@@ -37,6 +38,8 @@ ATTRS_SUBSET = [
     "time_zone",
     "canopy_height",
     "tower_height",
+    "soil_bulk_density",
+    "soil_organic_content",
     "soil",
     "vegetation",
     "date_commissioned",
@@ -129,7 +132,10 @@ def _build_result(
         of per-variable xarray attribute dicts keyed by canonical name.
     """
     df, specs_by_alias = build_dataframe_and_specs(ctx, start_date=start_date)
-    var_attrs = _build_var_attrs(specs_by_alias=specs_by_alias)
+    var_attrs = _build_var_attrs(
+        specs_by_alias=specs_by_alias,
+        irga_separation=ctx.runtime_config.irga_separation,
+    )
 
     return DatasetBuildIntermediate(df=df, var_attrs=var_attrs)
 
@@ -137,15 +143,24 @@ def _build_result(
 # Variable attribute construction
 
 
-def _build_var_attrs(specs_by_alias: dict[str, VariableSpec]) -> dict[str, dict]:
-    """Build per-variable xarray attribute dicts keyed by canonical output name."""
+def _build_var_attrs(
+    specs_by_alias: dict[str, VariableSpec],
+    irga_separation: SonicIrgaSeparation | None = None,
+) -> dict[str, dict]:
+    """Build per-variable xarray attribute dicts keyed by canonical output name.
+
+    irga_separation goes on the open-ended IRGA period of each compound
+    variable's instrument_history (InstrumentHistory.with_irga_separation).
+    """
     rslt = {}
 
     canonical_groups = group_by_canonical_name(specs_by_alias)
 
     for _, var_specs in canonical_groups.items():
         main_spec = var_specs[-1]
-        history = InstrumentHistory.from_specs(var_specs)
+        history = InstrumentHistory.from_specs(var_specs).with_irga_separation(
+            irga_separation
+        )
 
         attrs = {
             "height": main_spec.height,

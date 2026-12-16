@@ -367,6 +367,8 @@ class SiteMetadataSchema(BaseModel):
     tower_height: float | None = None
     vegetation: str | None = None
     canopy_height: float | None = None
+    soil_bulk_density: float | None = None  # kg/m^3
+    soil_organic_content: float | None = None  # mass fraction
     time_zone: str | None = None
     UTC_offset: float | None = None
 

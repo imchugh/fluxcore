@@ -44,6 +44,14 @@ calculated period reads '(Vaisala HMP45C calculated from AH_23m Ta_23m,
 start,end)', and a year with any calculated period always gets an
 `instrument_history` attr, even with one instrument.
 
+An IRGA period may also carry the sonic-to-IRGA separation of that
+installation (`SonicIrgaSeparation`: northward, eastward and vertical offsets
+of the IRGA from the sonic, m), as `north_separation`, `east_separation` and
+`vertical_separation` on the period record. An adapter supplies it for the
+current installation (`SiteRuntimeConfig.irga_separation`), and it is put on
+the open-ended IRGA period of every compound (sonic + IRGA) variable; L3
+reads it for the Massman correction. It never appears in NetCDF.
+
 Instrument URIs live beside the history, in the variable's `instrument_uri`
 attr: one `{instrument name: uri | null}` map over every instrument in the
 history (`instrument_uri_map()`). A URI is resolved from the instrument
@@ -53,9 +61,10 @@ applies when. NetCDF export looks each window's instruments up in it
 
 Public API
 ----------
-InstrumentPeriod, RoleHistory, InstrumentHistory
+InstrumentPeriod, RoleHistory, InstrumentHistory, SonicIrgaSeparation
 InstrumentHistory.from_specs(var_specs) / .from_attr(attr) / .to_attr()
 InstrumentHistory.calculated(calculated_from) -> InstrumentHistory
+InstrumentHistory.with_irga_separation(separation) -> InstrumentHistory
 InstrumentHistory.current() -> str
 InstrumentHistory.netcdf_attrs(window_start, window_end) -> (str, str | None)
 InstrumentHistory.netcdf_uri(uris, window_start, window_end) -> str | None
@@ -65,7 +74,41 @@ instrument_uri_map(var_specs) -> dict[str, str | None]
 from collections.abc import Sequence
 from datetime import datetime
 
+from pydantic import Field
 from pydantic.dataclasses import dataclass
+
+SEPARATION_KEYS = ("north_separation", "east_separation", "vertical_separation")
+IRGA_ROLE = "irga"
+
+
+@dataclass(frozen=True)
+class SonicIrgaSeparation:
+    """Where the IRGA sits relative to the sonic (m), EddyPro convention.
+
+    north: northward offset of the IRGA from the sonic; east: eastward;
+    vertical: upward. The only form fluxcore accepts; a network that records
+    separation another way (e.g. distance and bearing) converts it first.
+    """
+
+    north: float = Field(ge=-5, le=5)
+    east: float = Field(ge=-5, le=5)
+    vertical: float = Field(ge=-5, le=5)
+
+    def to_attr(self) -> dict[str, float]:
+        """The period-record keys (see SEPARATION_KEYS)."""
+        values = (self.north, self.east, self.vertical)
+        return dict(zip(SEPARATION_KEYS, values, strict=True))
+
+    @classmethod
+    def from_attr(cls, record: dict) -> "SonicIrgaSeparation | None":
+        """Parse a period record's keys; None if it carries no separation."""
+        if record.get("north_separation") is None:
+            return None
+        return cls(
+            north=record["north_separation"],
+            east=record["east_separation"],
+            vertical=record.get("vertical_separation") or 0.0,
+        )
 
 
 @dataclass(frozen=True)
@@ -76,6 +119,8 @@ class InstrumentPeriod:
     start: datetime | None
     end: datetime | None
     calculated_from: tuple[str, ...] | None = None
+    # An IRGA period only: the installation's sonic-to-IRGA separation.
+    separation: SonicIrgaSeparation | None = None
 
     @property
     def label(self) -> str:
@@ -177,6 +222,7 @@ class InstrumentHistory:
                             start=_parse(p["start"]),
                             end=_parse(p["end"]),
                             calculated_from=_sources(p.get("calculated_from")),
+                            separation=SonicIrgaSeparation.from_attr(p),
                         )
                         for p in r["periods"]
                     ),
@@ -214,6 +260,7 @@ class InstrumentHistory:
                             start=p.start,
                             end=p.end,
                             calculated_from=sources,
+                            separation=p.separation,
                         )
                         for p in r.periods
                     ),
@@ -221,6 +268,37 @@ class InstrumentHistory:
                 for r in self.roles
             )
         )
+
+    def with_irga_separation(
+        self, separation: "SonicIrgaSeparation | None"
+    ) -> "InstrumentHistory":
+        """This history with `separation` on its open-ended IRGA period.
+
+        Only a compound history's `irga` role takes it, and only its last
+        period if that is still open (the current installation); earlier
+        IRGAs keep whatever they had. None leaves the history as it is.
+        """
+        if separation is None:
+            return self
+        roles = []
+        for r in self.roles:
+            last = r.periods[-1]
+            if r.role == IRGA_ROLE and last.end is None:
+                r = RoleHistory(
+                    role=r.role,
+                    periods=(
+                        *r.periods[:-1],
+                        InstrumentPeriod(
+                            instrument=last.instrument,
+                            start=last.start,
+                            end=last.end,
+                            calculated_from=last.calculated_from,
+                            separation=separation,
+                        ),
+                    ),
+                )
+            roles.append(r)
+        return InstrumentHistory(roles=tuple(roles))
 
     def current(self) -> str:
         """Latest instrument per role, comma-joined in role order."""
@@ -371,6 +449,8 @@ def _period_attr(p: InstrumentPeriod) -> dict:
     }
     if p.calculated_from is not None:
         record["calculated_from"] = list(p.calculated_from)
+    if p.separation is not None:
+        record.update(p.separation.to_attr())
     return record
 
 

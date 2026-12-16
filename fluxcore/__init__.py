@@ -43,6 +43,7 @@ from fluxcore.services.metadata.file_group_builder import (
     FileGroup,
     get_variables_from_file,
 )
+from fluxcore.services.metadata.instrument_history import SonicIrgaSeparation
 from fluxcore.services.metadata.L1_config_builder import (
     SiteRuntimeConfig,
     build_runtime_config,
@@ -100,6 +101,7 @@ __all__ = [
     "SiteMetadata",
     "SiteQCConfig",
     "SiteRuntimeConfig",
+    "SonicIrgaSeparation",
     "VariableQCSpec",
     "VariableSpec",
     # Assembling contract objects from configs

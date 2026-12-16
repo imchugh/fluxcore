@@ -273,7 +273,7 @@ class L3ResolutionTestCase(unittest.TestCase):
             _resolve(geometry_policy=GeometryPolicy.FLAG)
         with self.assertRaises(ValueError):
             _resolve(geometry_policy=GeometryPolicy.FORBID)
-        # Soil defaults alone never trip the geometry policy.
+        # Without soil arrays there's no storage correction, so no soil default.
         _resolve(
             irga_history=[_irga(north_separation=0.1, east_separation=0.0)],
             geometry_policy=GeometryPolicy.FORBID,
@@ -331,6 +331,35 @@ class L3ResolutionTestCase(unittest.TestCase):
         )
         self.assertEqual(cfg.soil.source, Provenance.METADATA)
         self.assertNotIn("soil", cfg.defaulted)
+
+    def test_soil_defaults_fall_under_the_policy(self):
+        schema = _schema(site="Calperum", soil_arrays=CALPERUM_ARRAYS)
+        geometry = [_irga(north_separation=0.1, east_separation=0.0)]
+        with self.assertRaises(ValueError):
+            _resolve(
+                schema, irga_history=geometry, geometry_policy=GeometryPolicy.FORBID
+            )
+        with self.assertLogs(
+            "fluxcore.services.metadata.L3_config_schema", level="WARNING"
+        ):
+            _resolve(schema, irga_history=geometry, geometry_policy=GeometryPolicy.FLAG)
+        _resolve(
+            schema,
+            attrs=SOIL_ATTRS,
+            irga_history=geometry,
+            geometry_policy=GeometryPolicy.FORBID,
+        )
+
+    def test_vertical_separation_is_recorded(self):
+        cfg = _resolve(
+            irga_history=[
+                _irga(
+                    north_separation=0.1, east_separation=0.0, vertical_separation=-0.03
+                )
+            ]
+        )
+        self.assertEqual(cfg.irga_periods[0].vertical_separation, -0.03)
+        self.assertIsNone(_resolve().irga_periods[0].vertical_separation)
 
     def test_partial_soil_attrs_default_both(self):
         cfg = _resolve(attrs={"soil_bulk_density": 1400})

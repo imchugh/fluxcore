@@ -9,10 +9,12 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import xarray as xr
+from pydantic import ValidationError
 
 from fluxcore.services.metadata.instrument_history import (
     InstrumentHistory,
     InstrumentPeriod,
+    SonicIrgaSeparation,
     instrument_uri_map,
 )
 
@@ -225,6 +227,59 @@ class InstrumentUriTestCase(unittest.TestCase):
             ds.to_zarr(path)
             back = xr.open_zarr(path).Fco2.attrs["instrument_uri"]
         self.assertEqual(back, uris)
+
+
+SONIC, IRGA = "Campbell Scientific CSAT3B", "LI-COR LI-7500RS"
+
+
+class SeparationTestCase(unittest.TestCase):
+    sep = SonicIrgaSeparation(north=0.1, east=-0.2, vertical=0.03)
+
+    def _compound(self):
+        return InstrumentHistory.from_specs(
+            [
+                _spec(
+                    {"sonic_anemometer": SONIC, "irga": "LI-COR LI-7500A"}, end=CHANGE
+                ),
+                _spec({"sonic_anemometer": SONIC, "irga": IRGA}, begin=AFTER_CHANGE),
+            ]
+        )
+
+    def test_goes_on_the_open_irga_period_only(self):
+        history = self._compound().with_irga_separation(self.sep)
+        sonic, irga = history.roles
+        self.assertIsNone(sonic.periods[-1].separation)
+        self.assertIsNone(irga.periods[0].separation)
+        self.assertEqual(irga.periods[-1].separation, self.sep)
+
+    def test_attr_round_trip(self):
+        attr = self._compound().with_irga_separation(self.sep).to_attr()
+        record = attr[1]["periods"][-1]
+        self.assertEqual(
+            (record["north_separation"], record["east_separation"],
+             record["vertical_separation"]),
+            (0.1, -0.2, 0.03),
+        )  # fmt: skip
+        self.assertNotIn("north_separation", attr[1]["periods"][0])
+        self.assertEqual(InstrumentHistory.from_attr(attr).to_attr(), attr)
+
+    def test_closed_or_single_histories_are_left_alone(self):
+        single = InstrumentHistory.from_specs([_spec(IRGA)])
+        self.assertEqual(single.with_irga_separation(self.sep), single)
+        closed = InstrumentHistory.from_specs(
+            [_spec({"sonic_anemometer": SONIC, "irga": IRGA}, end=CHANGE)]
+        )
+        self.assertEqual(closed.with_irga_separation(self.sep), closed)
+        self.assertEqual(self._compound().with_irga_separation(None), self._compound())
+
+    def test_survives_a_derivation(self):
+        history = self._compound().with_irga_separation(self.sep)
+        derived = history.calculated(["UxC"])
+        self.assertEqual(derived.roles[1].periods[-1].separation, self.sep)
+
+    def test_implausible_separation_refused(self):
+        with self.assertRaises(ValidationError):
+            SonicIrgaSeparation(north=12.0, east=0.0, vertical=0.0)
 
 
 if __name__ == "__main__":

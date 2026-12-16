@@ -47,6 +47,8 @@ class SiteMetadata(dict):
         "tower_height": float,
         "vegetation": str,
         "canopy_height": float,
+        "soil_bulk_density": float,  # kg/m^3
+        "soil_organic_content": float,  # mass fraction
         "time_zone": str,
         "UTC_offset": float,
     }

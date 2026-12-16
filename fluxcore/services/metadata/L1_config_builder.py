@@ -39,6 +39,7 @@ from fluxcore.services.metadata.canonical_quantity_registry import (
     CanonicalQuantityMetadata,
     build_canonical_quantity_registry,
 )
+from fluxcore.services.metadata.instrument_history import SonicIrgaSeparation
 from fluxcore.services.metadata.L1_config_schema import (
     SiteConfig,
     validate_L1_config_structure,
@@ -129,6 +130,12 @@ class SiteRuntimeConfig:
     # file_group_builder.FileGroup). None, or a directory that doesn't
     # exist, means no patches.
     input_patch_path: Path | None = None
+
+    # Adapter-populated: the current installation's sonic-to-IRGA separation,
+    # put on the open-ended IRGA period of every compound variable's
+    # instrument_history (where L3 reads it). None: not known, and L3 falls
+    # back to its defaults. Part of the config hash, so a change rebuilds.
+    irga_separation: SonicIrgaSeparation | None = None
 
     def get_logger_type(self, file_group: str) -> LoggerType:
         """Logger family that wrote file_group."""
@@ -263,6 +270,7 @@ def build_runtime_config(
     instrument_uris: dict[str, str | None] | None = None,
     input_data_path: Path | None = None,
     input_patch_path: Path | None = None,
+    irga_separation: SonicIrgaSeparation | None = None,
 ) -> SiteRuntimeConfig:
     """Build a SiteRuntimeConfig from a structurally-validated SiteConfig.
 
@@ -280,6 +288,8 @@ def build_runtime_config(
         instrument_uris: optional name -> URI map for enrichment.
         input_data_path: optional path to this site's raw input files.
         input_patch_path: optional path to this site's `.patch` files.
+        irga_separation: optional sonic-to-IRGA separation of the current
+            installation (northward, eastward, vertical; m).
 
     Returns:
         Immutable SiteRuntimeConfig.
@@ -402,6 +412,7 @@ def build_runtime_config(
         variables=site_variables,
         input_data_path=input_data_path,
         input_patch_path=input_patch_path,
+        irga_separation=irga_separation,
     )
 
 
