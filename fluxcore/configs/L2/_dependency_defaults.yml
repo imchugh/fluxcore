@@ -1,5 +1,7 @@
 # Network-wide default dependency_check patterns, keyed by exact L1 output
-# variable name. Same shape/validation as a site's own L2 config
+# variable name, or by a location pattern <quantity>_<location> that covers
+# that quantity's sensors at every height (see the humidity-probe group at the
+# end). An exact entry wins over a pattern. Same shape/validation as a site's own L2 config
 # (services.metadata.L2_config_schema.validate_qc_config_structure). Merged
 # into every site's resolved QC config by L2_config_schema.resolve_qc_config,
 # which silently drops any entry -- or individual dependency_check source --
@@ -105,3 +107,26 @@ H2O_IRGA_Av: {dependency_check: [Diag_IRGA, H2O_IRGA_Sd, CO2c_IRGA_Sd, SigCO2_IR
 # of W/m^2) leave an Fn that passes its own range (2026-11-25: ~15,500
 # half-hours across 26 sites).
 Fn: {dependency_check: [Fsd, Fsu, Fld, Flu]}
+
+# --- Humidity-probe AH (location pattern) ---
+# AH_<location> covers every humidity probe's AH, whatever its height:
+# <location> is the variable's location (2m, 2.95m, 3.2m1), so AH_2m depends on
+# Ta_2m and RH_2m. Only sensor names of exactly that shape match: AH_IRGA_Av
+# and anything with a statistic suffix never do. A missing companion is dropped
+# like any other source.
+#
+# AH is calculated from the Ta and RH at its location (on the logger, or by
+# derive_missing_humidity, which groups by instrument and height), so a bad Ta
+# or RH makes a bad AH even when the AH stays in its own range (a dropout
+# dragging Ta to -28 degC gives an AH of ~0.3 g/m^3). In code
+# (L2_config_schema._humidity_dependency) until 2026-12-17; moved here
+# unchanged (same resolved checks at all 29 TERN sites).
+#
+# Deliberately NOT a default: RH_<location> depending on Ta_<location>. It
+# catches ~36,000 bad RH records from failed HMP155s (Ta at -80 degC, RH in
+# range), but a Ta_<h>/RH_<h> pair isn't always one probe (MyallVale's and
+# Wedgetail's replicates pair a CS 107 or IRGASON-derived series with an
+# HMP155), and a hot Ta fault can leave a good RH (Wedgetail RH_2.5m1, Gingin
+# RH_7m): ~1,200 good RH records would go. Set it per site instead, where the
+# pair is one probe (2026-12-17 scan).
+AH_<location>: {dependency_check: [Ta_<location>, RH_<location>]}

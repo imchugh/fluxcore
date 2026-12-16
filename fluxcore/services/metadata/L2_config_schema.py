@@ -19,6 +19,7 @@ defaults tables (configs/L2/_range_defaults.yml, _dependency_defaults.yml)
 ship with the code: they change with it and apply to every site.
 """
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
@@ -38,6 +39,12 @@ from fluxcore.services.metadata.variable_name_parser import (
 )
 
 L2_DEFAULTS_DIR = CONFIG_PATH / "L2"
+
+# A _dependency_defaults.yml key of the form <quantity>_<location> is a
+# location pattern: one entry for every sensor of that quantity, whatever its
+# height (see load_dependency_defaults).
+LOCATION_PLACEHOLDER = "<location>"
+_PATTERN_KEY = re.compile(r"^([A-Za-z0-9]+)_<location>$")
 
 
 class RangeCheckSpec(BaseModel):
@@ -387,7 +394,11 @@ def load_dependency_defaults(
     """Load configs/L2/_dependency_defaults.yml.
 
     Network-wide default dependency_check (and, where needed, range_check)
-    patterns keyed by exact L1 output variable name.
+    entries, keyed by exact L1 output variable name or by a location pattern
+    <quantity>_<location> (one entry for that quantity's sensors at every
+    height: RH_<location> depending on Ta_<location> gives RH_2m a dependency
+    on Ta_2m). A pattern entry holds only a dependency_check, every source of
+    it a <quantity>_<location> too; an exact entry wins over a pattern.
 
     Same validation as a site's own QC config's `variables` section
     (QCVariablesSchema) -- unlike _range_defaults.yml's looser
@@ -404,7 +415,83 @@ def load_dependency_defaults(
         return {}
 
     data = read_yml(file_path=file_path, enforce_unique_keys=True) or {}
-    return dict(QCVariablesSchema(data).root)
+    defaults = dict(QCVariablesSchema(data).root)
+    for key, spec in defaults.items():
+        _validate_default_entry(key, spec)
+    return defaults
+
+
+def _validate_default_entry(key: str, spec: VariableQCSpec) -> None:
+    """Check a _dependency_defaults.yml entry's use of the location placeholder.
+
+    A pattern key must be exactly <quantity>_<location>, and its entry may hold
+    only a dependency_check (every source naming <location>, so it pairs the
+    sensor with its own companions). An exact key may not use the placeholder
+    anywhere.
+    """
+    is_pattern = _PATTERN_KEY.match(key) is not None
+    if not is_pattern and ("<" in key or ">" in key):
+        raise ValueError(
+            f"_dependency_defaults.yml: bad pattern key {key!r}: the only "
+            f"placeholder form is <quantity>_{LOCATION_PLACEHOLDER}"
+        )
+    sources = spec.dependency_check or []
+    if not is_pattern:
+        if any("<" in src or ">" in src for src in sources):
+            raise ValueError(
+                f"_dependency_defaults.yml: {key!r} is not a pattern key, so its "
+                f"dependency_check may not use {LOCATION_PLACEHOLDER}"
+            )
+        return
+    set_fields = {
+        name for name, value in spec.model_dump().items() if value is not None
+    }
+    if set_fields != {"dependency_check"}:
+        raise ValueError(
+            f"_dependency_defaults.yml: pattern entry {key!r} may hold only a "
+            f"dependency_check, not {sorted(set_fields - {'dependency_check'})}"
+        )
+    for src in sources:
+        if _PATTERN_KEY.match(src) is None:
+            raise ValueError(
+                f"_dependency_defaults.yml: pattern entry {key!r}: source {src!r} "
+                f"must be <quantity>_{LOCATION_PLACEHOLDER}"
+            )
+
+
+def _pattern_dependency(
+    var_name: str, dependency_defaults: dict[str, VariableQCSpec]
+) -> list[str] | None:
+    """The dependency_check a location-pattern default gives var_name, if any.
+
+    A pattern <quantity>_<location> matches a sensor variable named
+    <quantity>_<location> and nothing else: a canonical name whose quantity is
+    <quantity>, with a vertical location, no instrument qualifier (so
+    AH_IRGA_Av never matches AH_<location>) and no statistic or type suffix.
+    The sources are the pattern's own, with <location> replaced by the
+    variable's location (RH_2m -> Ta_2m). Existence-gating is the caller's.
+    """
+    try:
+        parsed = parse_variable_name(var_name)
+    except VariableNameParseError:
+        return None
+    if (
+        parsed.qualifier is not None
+        or parsed.vertical_location is None
+        or parsed.statistic_id is not None
+        or parsed.variable_type_id is not None
+    ):
+        return None
+    key = f"{parsed.quantity}_{LOCATION_PLACEHOLDER}"
+    spec = dependency_defaults.get(key)
+    if spec is None or not spec.dependency_check:
+        return None
+    location = var_name[len(parsed.quantity) + 1 :]
+    if "_" in location:
+        return None
+    return [
+        src.replace(LOCATION_PLACEHOLDER, location) for src in spec.dependency_check
+    ]
 
 
 def resolve_default_range(
@@ -491,30 +578,6 @@ def lookup_default_range(
     )
 
 
-def _humidity_dependency(var_name: str, available: Iterable[str]) -> list[str] | None:
-    """Default dependency of an average AH on its own Ta and RH.
-
-    Profile/EC-height humidity sensors measure Ta and RH; AH is calculated
-    from them (on the logger, or by derive_missing_humidity), so a bad Ta or
-    RH makes the AH bad even when the AH stays inside its own range (e.g. a
-    sensor dropout dragging the half-hour Ta to -28 degC gives an AH of
-    ~0.3 g/m^3). Companions share the AH's name after the quantity
-    (AH_2m -> Ta_2m, RH_2m), the same pairing derive_missing_humidity's
-    derived names follow. Name-based rather than a _dependency_defaults.yml
-    entry because the names are per-site; existence-gated like those
-    entries, so AH_IRGA (no Ta_IRGA/RH_IRGA) gets nothing.
-    """
-    try:
-        parsed = parse_variable_name(var_name)
-    except VariableNameParseError:
-        return None
-    if parsed.quantity != "AH" or parsed.statistic_id not in (None, "Av"):
-        return None
-    suffix = var_name[len("AH") :]
-    deps = [f"{qty}{suffix}" for qty in ("Ta", "RH") if f"{qty}{suffix}" in available]
-    return deps or None
-
-
 def resolve_qc_config(
     qc_config: SiteQCConfig,
     dependency_defaults: dict[str, VariableQCSpec],
@@ -534,7 +597,9 @@ def resolve_qc_config(
         source name not present in ds is dropped from the list rather than
         dropping the whole entry; the whole entry is dropped only if every
         source turns out unavailable. With no such entry, an average AH
-        depends on its own Ta and RH (_humidity_dependency).
+        falls back to the matching location pattern's entry
+        (<quantity>_<location>, see _pattern_dependency), existence-gated the
+        same way.
 
     This is deliberately more tolerant than validate_qc_config_variables
     (strict, applied only to qc_config's own raw entries before this merge
@@ -580,8 +645,12 @@ def resolve_qc_config(
             gated = [dep for dep in default_spec.dependency_check if dep in available]
             if gated:
                 dependency_check = gated
-        if dependency_check is None:
-            dependency_check = _humidity_dependency(var_name, available)
+        if dependency_check is None and default_spec is None:
+            pattern_sources = _pattern_dependency(var_name, dependency_defaults)
+            if pattern_sources:
+                gated = [dep for dep in pattern_sources if dep in available]
+                if gated:
+                    dependency_check = gated
 
         fields = {
             # Corrections and the remaining checks have no defaults.

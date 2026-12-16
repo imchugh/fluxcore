@@ -323,12 +323,45 @@ class DependencyDefaultsTestCase(unittest.TestCase):
         with self.assertRaises(ValidationError):
             L2_config_schema.load_dependency_defaults(config_dir=self.config_dir)
 
+    def test_location_pattern_loads(self):
+        (self.config_dir / "_dependency_defaults.yml").write_text(
+            "RH_<location>: {dependency_check: [Ta_<location>]}\n"
+        )
+        result = L2_config_schema.load_dependency_defaults(config_dir=self.config_dir)
+        self.assertEqual(result["RH_<location>"].dependency_check, ["Ta_<location>"])
+
+    def test_bad_location_patterns_raise(self):
+        bad = [
+            # placeholder anywhere but <quantity>_<location>
+            "RH_<location>_Av: {dependency_check: [Ta_<location>]}\n",
+            "<location>: {dependency_check: [Ta_<location>]}\n",
+            # a pattern's source must be a pattern too
+            "RH_<location>: {dependency_check: [Ta_2m]}\n",
+            # an exact entry can't use the placeholder
+            "RH_2m: {dependency_check: [Ta_<location>]}\n",
+            # a pattern holds only a dependency_check
+            "RH_<location>:\n  dependency_check: [Ta_<location>]\n"
+            "  range_check: {lower: 1, upper: 110}\n",
+        ]
+        for text in bad:
+            with self.subTest(text=text):
+                (self.config_dir / "_dependency_defaults.yml").write_text(text)
+                with self.assertRaises(ValueError):
+                    L2_config_schema.load_dependency_defaults(
+                        config_dir=self.config_dir
+                    )
+
     def test_real_repo_dependency_defaults_file_loads(self):
         # Regression guard for the actual hand-maintained
         # configs/L2/_dependency_defaults.yml.
         result = L2_config_schema.load_dependency_defaults()
         self.assertIn("UxA", result)
         self.assertIn("AH_IRGA_Av", result)
+        self.assertEqual(
+            result["AH_<location>"].dependency_check, ["Ta_<location>", "RH_<location>"]
+        )
+        # RH on its own Ta is deliberately per-site, not a network default.
+        self.assertNotIn("RH_<location>", result)
         # Only dependency checks live here: no numeric bounds, and no
         # per-flux-system logger QC flag defaults (those are per-site).
         for spec in result.values():
@@ -343,6 +376,18 @@ def _resolve_ds(var_names):
     idx = pd.date_range("2020-01-01", periods=3, freq="30min")
     data_vars = {name: (("time",), np.array([1.0, 2.0, 3.0])) for name in var_names}
     return xr.Dataset(data_vars, coords={"time": idx})
+
+
+def _humidity_patterns():
+    """The humidity-probe location patterns, as _dependency_defaults.yml has them."""
+    return {
+        "RH_<location>": L2_config_schema.VariableQCSpec(
+            dependency_check=["Ta_<location>"]
+        ),
+        "AH_<location>": L2_config_schema.VariableQCSpec(
+            dependency_check=["Ta_<location>", "RH_<location>"]
+        ),
+    }
 
 
 class ResolveQCConfigTestCase(unittest.TestCase):
@@ -389,19 +434,37 @@ class ResolveQCConfigTestCase(unittest.TestCase):
     def test_average_ah_depends_on_its_own_ta_and_rh(self):
         ds = _resolve_ds(["AH_2m", "Ta_2m", "RH_2m", "Ta_4m", "AH_IRGA_Av"])
         site_config = L2_config_schema.SiteQCConfig(site_name="Test", variables={})
-        merged = L2_config_schema.resolve_qc_config(site_config, {}, {}, ds)
+        merged = L2_config_schema.resolve_qc_config(
+            site_config, _humidity_patterns(), {}, ds
+        )
         self.assertEqual(merged.variables["AH_2m"].dependency_check, ["Ta_2m", "RH_2m"])
-        # No Ta_IRGA/RH_IRGA companions: nothing attaches.
+        # No Ta_IRGA/RH_IRGA companions, and IRGA names never match: nothing attaches.
         self.assertNotIn("AH_IRGA_Av", merged.variables)
 
-    def test_ah_humidity_dependency_is_existence_gated(self):
-        ds = _resolve_ds(["AH_36m", "Ta_36m"])
+    def test_rh_depends_on_its_own_ta(self):
+        ds = _resolve_ds(["RH_2m", "Ta_2m", "RH_4m2", "Ta_4m2", "RH_IRGA_Av"])
         site_config = L2_config_schema.SiteQCConfig(site_name="Test", variables={})
-        merged = L2_config_schema.resolve_qc_config(site_config, {}, {}, ds)
-        self.assertEqual(merged.variables["AH_36m"].dependency_check, ["Ta_36m"])
+        merged = L2_config_schema.resolve_qc_config(
+            site_config, _humidity_patterns(), {}, ds
+        )
+        self.assertEqual(merged.variables["RH_2m"].dependency_check, ["Ta_2m"])
+        self.assertEqual(merged.variables["RH_4m2"].dependency_check, ["Ta_4m2"])
+        self.assertNotIn("RH_IRGA_Av", merged.variables)
+        # Ta has no pattern of its own.
+        self.assertNotIn("Ta_2m", merged.variables)
 
-    def test_site_and_default_dependency_override_the_humidity_rule(self):
-        ds = _resolve_ds(["AH_2m", "Ta_2m", "RH_2m", "Diag_SONIC"])
+    def test_pattern_dependency_is_existence_gated(self):
+        ds = _resolve_ds(["AH_36m", "Ta_36m", "RH_7m"])
+        site_config = L2_config_schema.SiteQCConfig(site_name="Test", variables={})
+        merged = L2_config_schema.resolve_qc_config(
+            site_config, _humidity_patterns(), {}, ds
+        )
+        self.assertEqual(merged.variables["AH_36m"].dependency_check, ["Ta_36m"])
+        # No Ta_7m: the whole pattern entry collapses.
+        self.assertNotIn("RH_7m", merged.variables)
+
+    def test_site_and_exact_default_override_a_pattern(self):
+        ds = _resolve_ds(["AH_2m", "RH_2m", "Ta_2m", "Diag_SONIC"])
         site_config = L2_config_schema.SiteQCConfig(
             site_name="Test",
             variables={
@@ -410,8 +473,21 @@ class ResolveQCConfigTestCase(unittest.TestCase):
                 )
             },
         )
-        merged = L2_config_schema.resolve_qc_config(site_config, {}, {}, ds)
+        defaults = {
+            **_humidity_patterns(),
+            "RH_2m": L2_config_schema.VariableQCSpec(dependency_check=["Diag_SONIC"]),
+        }
+        merged = L2_config_schema.resolve_qc_config(site_config, defaults, {}, ds)
         self.assertEqual(merged.variables["AH_2m"].dependency_check, ["Diag_SONIC"])
+        self.assertEqual(merged.variables["RH_2m"].dependency_check, ["Diag_SONIC"])
+
+    def test_no_pattern_no_humidity_dependency(self):
+        # The rule lives only in the defaults file, never in code.
+        ds = _resolve_ds(["AH_2m", "Ta_2m", "RH_2m"])
+        site_config = L2_config_schema.SiteQCConfig(site_name="Test", variables={})
+        merged = L2_config_schema.resolve_qc_config(site_config, {}, {}, ds)
+        self.assertNotIn("AH_2m", merged.variables)
+        self.assertNotIn("RH_2m", merged.variables)
 
     def test_default_entry_dropped_when_own_variable_absent(self):
         ds = _resolve_ds(["Ta_Av"])
