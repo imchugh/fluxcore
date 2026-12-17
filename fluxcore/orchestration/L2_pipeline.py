@@ -17,16 +17,19 @@ from fluxcore.services.data import L2_qc
 from fluxcore.services.metadata.L2_config_schema import SiteQCConfig
 
 # Flag codes are domain.flags' L2_FLAGS: PyFluxPro's own (from pfp_ck.py and
-# pfp_io.py), so {var}_QCFlag is directly comparable with real PyFluxPro output
-# for benchmarking. 0 = OK. Combination is PyFluxPro's scheme too: the
-# corrections (absolute, linear, wd_offset) run first and mark what they
-# changed 10, then each check overwrites the code wherever it fires, in
-# PyFluxPro's execution order (range_check -> flag_check -> exclude_dates ->
-# mad_filter, then dependency_check), so the *last* one wins. A missing value's
-# comparisons are never true (NaN < lower is False, as with PyFluxPro's masked
-# arrays), so "missing" survives the other checks with no special-casing. An
-# OR'd bitmask would keep every cause rather than the last, but would lose that
-# comparability.
+# pfp_io.py), so {var}_QCFlag is comparable with real PyFluxPro output for
+# benchmarking wherever only one check fires. 0 = OK. The corrections
+# (absolute, linear, wd_offset) run first and mark what they changed 10, then
+# the checks run in PyFluxPro's execution order (range_check -> flag_check ->
+# exclude_dates -> mad_filter, then dependency_check). Unlike PyFluxPro, which
+# lets the *last* check to fire overwrite the code, the *first* cause is kept:
+# a check only flags records still good (0 or 10), so a missing value stays 1
+# and a range-rejected one 2 even when a dependency also fails (decided
+# 2026-12-17: otherwise the dependency check, which runs last, relabelled
+# hundreds of thousands of missing and rejected records 23). Which records are
+# masked is unchanged; only the recorded reason differs from PyFluxPro where
+# several checks fire. An OR'd bitmask would keep every cause, but would lose
+# the single-code comparability.
 
 
 def apply_qc(
@@ -73,16 +76,16 @@ def apply_qc(
             bad = L2_qc.range_check(
                 series, spec.range_check.lower, spec.range_check.upper
             )
-            code[bad] = FLAG_CODES["range_check"]
+            _flag_first(code, bad, "range_check")
 
         if spec.flag_check is not None:
             flag_series = [_extract_series(ds, src) for src in spec.flag_check.source]
             bad = L2_qc.flag_check(flag_series, spec.flag_check.reject)
-            code[bad] = FLAG_CODES["flag_check"]
+            _flag_first(code, bad, "flag_check")
 
         if spec.exclude_dates is not None:
             bad = L2_qc.exclude_dates_check(series.index, spec.exclude_dates)
-            code[bad] = FLAG_CODES["exclude_dates"]
+            _flag_first(code, bad, "exclude_dates")
 
         if spec.mad_filter is not None:
             reference = _extract_series(ds, spec.mad_filter.reference_var)
@@ -95,7 +98,7 @@ def apply_qc(
                 zfc=spec.mad_filter.zfc,
                 edge_threshold=spec.mad_filter.edge_threshold,
             )
-            code[bad] = FLAG_CODES["mad_filter"]
+            _flag_first(code, bad, "mad_filter")
 
         if spec.dependency_check is not None:
             dep_flags = [
@@ -105,7 +108,7 @@ def apply_qc(
                 for dep in spec.dependency_check
             ]
             bad = L2_qc.dependency_check(dep_flags)
-            code[bad] = FLAG_CODES["dependency_check"]
+            _flag_first(code, bad, "dependency_check")
 
         resolved_bad[var_name] = ~code.isin(GOOD_CODES)
         ds = _write_flag_and_mask(ds, var_name, code)
@@ -118,6 +121,15 @@ def apply_qc(
             ds = ds.drop_vars(f"{src}_QCFlag")
 
     return ds
+
+
+def _flag_first(code: pd.Series, bad: pd.Series, check: str) -> None:
+    """Give check's code to the bad records that no earlier cause has flagged.
+
+    Only records still good (0, or 10 for corrected) take the code, so each
+    flag records the first cause that masked the value.
+    """
+    code[bad & code.isin(GOOD_CODES)] = FLAG_CODES[check]
 
 
 def _apply_corrections(ds: xr.Dataset, qc_config: SiteQCConfig) -> dict[str, pd.Series]:

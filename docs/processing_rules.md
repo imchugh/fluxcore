@@ -95,7 +95,7 @@ period marked "calculated from" its sources.
 | Rule | Why | Where |
 |---|---|---|
 | Corrections (absolute value, then linear, then wind-direction offset) are applied before any check, so checks see corrected data. | A check should judge the value as it will be published. | `L2_pipeline._apply_corrections` |
-| Checks run in PyFluxPro's order: range, logger flag, excluded dates, despike (MAD), dependency. Each failing check overwrites the flag, so the flag shows the **last** check that failed. | PyFluxPro compatibility. | `L2_pipeline.apply_qc` |
+| Checks run in PyFluxPro's order: range, logger flag, excluded dates, despike (MAD), dependency. The flag shows the **first** check that failed: a later check only flags records that are still good (0 or 10), so a missing value stays 1 and a range-rejected one 2 even when a dependency also fails. | The flag should give the real reason a value is masked. PyFluxPro keeps the last instead, so the codes differ from it where several checks fire (decided 2026-12-17). | `L2_pipeline.apply_qc` |
 | Only flag 0 (good) and 10 (corrected) keep a value; every other flag masks it. | | `domain/flags.py` |
 | A dependency fails wherever a source is bad: its own final flag isn't good, including where it's simply missing. A source with no checks of its own fails only where it's missing. Variables are checked in dependency order; a cycle is an error. | A value is only as good as what it depends on. | `L2_pipeline.apply_qc`, `dependency_graph_order` |
 | Logger flag variables used by a flag check are gates only: never masked, and given no flag of their own. | They aren't data. | `L2_pipeline` |
@@ -130,11 +130,4 @@ period marked "calculated from" its sources.
 
 ## Open questions
 
-- **The flag shows the last check that failed, not the first.** Because the
-  dependency check runs last, a value that is simply missing (flag 1), or was
-  already rejected by its range (2) or an exclusion (6), is relabelled 23 when a
-  source also fails. The value is masked either way; only the recorded reason
-  changes. Seen 2026-12-17 when testing an RH-on-Ta dependency network-wide:
-  about 465,000 missing, 32,000 range-rejected and 35,000 excluded RH records
-  would have been relabelled 23. Worth deciding whether the first cause should
-  be kept.
+None at present.

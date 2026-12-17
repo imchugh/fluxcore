@@ -134,7 +134,7 @@ class ApplyQCTestCase(unittest.TestCase):
         flags = out["Ta_Av_QCFlag"].squeeze(("latitude", "longitude")).values
         self.assertEqual(flags[5], FLAG_CODES["missing"])
 
-    def test_later_check_wins_when_multiple_fail(self):
+    def test_first_check_wins_when_multiple_fail(self):
         ds = _build_dataset()  # Ta_Av[3] = 200.0, out of range
         qc_config = SiteQCConfig(
             site_name="TestSite",
@@ -149,12 +149,12 @@ class ApplyQCTestCase(unittest.TestCase):
         )
         out = L2_pipeline.apply_qc(ds, qc_config)
         flags = out["Ta_Av_QCFlag"].squeeze(("latitude", "longitude")).values
-        # Index 3 fails both range_check and exclude_dates. PyFluxPro's own
-        # execution order runs exclude_dates after range_check and
-        # unconditionally overwrites -- so its code wins, not a sum of both.
-        self.assertEqual(flags[3], FLAG_CODES["exclude_dates"])
+        # Index 3 fails both range_check and exclude_dates. range_check runs
+        # first, and a later check never relabels an already-flagged record
+        # (unlike PyFluxPro, where the last check wins), so its code is kept.
+        self.assertEqual(flags[3], FLAG_CODES["range_check"])
 
-    def test_dependency_check_can_overwrite_missing(self):
+    def test_dependency_check_keeps_missing(self):
         ds = _build_dataset()
         ds["Fco2"][3, 0, 0] = np.nan  # Fco2 itself missing at index 3
         qc_config = SiteQCConfig(
@@ -168,11 +168,10 @@ class ApplyQCTestCase(unittest.TestCase):
         )
         out = L2_pipeline.apply_qc(ds, qc_config)
         flags = out["Fco2_QCFlag"].squeeze(("latitude", "longitude")).values
-        # Fco2[3] is itself NaN (would be "missing"=1) AND its precursor
-        # Ta_Av[3] fails range_check -- dependency_check only tests the
-        # precursor's flag, not Fco2's own value, and (matching PyFluxPro's
-        # general unconditional-overwrite pattern) overwrites regardless.
-        self.assertEqual(flags[3], FLAG_CODES["dependency_check"])
+        # Fco2[3] is itself NaN AND its precursor Ta_Av[3] fails range_check.
+        # Missing is the first cause, so it is kept (PyFluxPro would relabel
+        # it dependency_check).
+        self.assertEqual(flags[3], FLAG_CODES["missing"])
 
 
 class FlagCheckTestCase(unittest.TestCase):
@@ -216,7 +215,7 @@ class FlagCheckTestCase(unittest.TestCase):
         xr.testing.assert_identical(out["Fco2_QC"], ds["Fco2_QC"])
         self.assertNotIn("Fco2_QC_QCFlag", out)
 
-    def test_later_exclude_dates_overrides_flag_check(self):
+    def test_earlier_flag_check_kept_over_exclude_dates(self):
         cfg = self._config(
             exclude_dates=[
                 {"start": "2020-01-01T03:30:00", "end": "2020-01-01T03:30:00"}
@@ -224,9 +223,9 @@ class FlagCheckTestCase(unittest.TestCase):
         )
         out = L2_pipeline.apply_qc(self._ds(), cfg)
         flags = out["Fco2_QCFlag"].squeeze(("latitude", "longitude")).values
-        # Record 7 (03:30) is flagged by both; PyFluxPro order lets the later
-        # exclude_dates check win.
-        self.assertEqual(flags[7], FLAG_CODES["exclude_dates"])
+        # Record 7 (03:30) is flagged by both; flag_check runs first and its
+        # code is kept (PyFluxPro would let the later exclude_dates win).
+        self.assertEqual(flags[7], FLAG_CODES["flag_check"])
         self.assertEqual(flags[8], FLAG_CODES["flag_check"])
 
 
